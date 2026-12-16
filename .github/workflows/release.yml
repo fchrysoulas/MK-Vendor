@@ -1,0 +1,33 @@
+name: Release MK Vendor
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - run: npm test
+      - name: Check version and package module
+        run: npm run build -- "$GITHUB_REF_NAME"
+      - name: Publish Foundry manifest and ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/module.json dist/mk-vendor.zip \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "MK Vendor $GITHUB_REF_NAME" \
+            --generate-notes --notes "Install or update MK Vendor using https://github.com/$GITHUB_REPOSITORY/releases/latest/download/module.json"

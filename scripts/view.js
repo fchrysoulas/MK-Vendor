@@ -1,0 +1,117 @@
+import { itemPrice, money, purse } from "./system.js";
+import { MAX_LOTS, offer, quote } from "./model.js";
+import { escapeHTML as html } from "./requests.js";
+
+const format = (amount, unit) => html(money(amount, unit));
+const icon = name => `<i class="fa-solid fa-${name}" aria-hidden="true"></i>`;
+const option = (value, label, selected) =>
+  `<option value="${html(value)}" ${value === selected ? "selected" : ""}>${html(label)}</option>`;
+const button = (action, text, extra = "") => `<button type="button" data-do="${action}" ${extra}>${text}</button>`;
+const image = doc => `<img alt="" src="${html(doc.img || "icons/svg/item-bag.svg")}">`;
+const name = row => row.owned?.name ?? row.item.name;
+const lotLabel = row => row.lot > 1 ? `Lot of ${row.lot}` : "Each";
+export const rowId = row => row.owned?.id ?? row.item.id;
+
+export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, loadError, account = purse(actor) }) {
+  const manage = mode === "manage";
+  const add = gm ? button("new", `${icon("plus")} New NPC`) : "";
+  if (!vendor) return `<div class="mv-empty">${icon("store")}<h2>Vendor stalls</h2>
+    <p>${gm ? "Create an NPC to set up your first shop." : "There are no open shops."}</p>${add}</div>`;
+  const { unit, balance } = account;
+  const tabs = [["buy", "bag-shopping", "Buy"], ["sell", "coins", "Sell"]];
+  if (gm) tabs.push(["manage", "sliders", "Manage"]);
+  const chooser = vendors.map(npc => option(npc.id, npc.name + (gm && !saved[npc.id]?.open
+    ? saved[npc.id] ? " · Closed" : " · Set up" : ""), vendor.id)).join("");
+  const types = [...new Set(items.map(item => item.type))].sort();
+  return `<header class="mv-head">
+    ${image(vendor)}
+    <label>Vendor<select name="vendor">${chooser}</select></label>
+    ${manage ? add : `<label>Character<select name="actor">${players.map(pc => option(pc.id, pc.name, actor?.id)).join("")
+      || option("", "No owned characters")}</select></label>
+      <div class="mv-funds">${account.separate ? "Vendor purse" : "Purse"}<strong>${icon("coins")} ${balance === null ? "—" : format(balance, unit)}</strong></div>${gm && actor && account.separate ? button("purse", "Set purse") : ""}`}
+    </header>
+    <nav>${tabs.map(([key, symbol, label]) => button(key, `${icon(symbol)} ${label}`, `aria-pressed="${mode === key}"`)).join("")}
+    <span>${manage ? "Shop settings" : draft.open ? `Buys back at ${draft.buyback}%` : "Closed"}</span>
+    ${button("refresh", icon("rotate-right"), 'title="Refresh shop" aria-label="Refresh shop"')}</nav>
+    ${manage ? `<div class="mv-settings">
+      <label>Item compendium<select name="pack">${packs.some(p => p.collection === draft.pack) ? "" : option(draft.pack, "Select a pack", draft.pack)}
+        ${packs.map(p => option(p.collection, `${p.title} · ${p.collection}`, draft.pack)).join("")}</select></label>
+      <label>Adjustment %<input name="margin" type="number" step="1" min="-99" max="10000" value="${draft.margin}"></label>
+      <label>Buyback %<input name="buyback" type="number" step="1" min="0" max="100" value="${draft.buyback}"></label>
+      <label class="mv-check"><input name="open" type="checkbox" ${draft.open ? "checked" : ""}> Open to players</label>
+    </div>` : ""}
+    ${loadError ? `<p class="mv-warning">${html(loadError)}</p>` : ""}
+    <div class="mv-tools">
+      <input type="search" name="search" aria-label="Search gear" placeholder="Search gear…" autocomplete="off">
+      <select name="category" aria-label="Gear type"><option value="">All types</option>${types.map(t => option(t, t)).join("")}</select>
+      ${manage ? button("include", "Include shown") + button("exclude", "Exclude shown") : ""}
+      <small data-count></small>
+    </div>
+    <div class="mv-body ${manage ? "mv-manage" : ""}">
+      <section class="mv-list" aria-label="Gear"></section>
+      ${manage ? "" : '<aside class="mv-detail"></aside>'}
+    </div>
+    ${manage ? `<footer><small>Check the gear this NPC trades. Base prices in ${html(unit)} apply before the adjustment.
+      Open shops share the NPC’s name and portrait. Players can double-click the token.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
+}
+
+export function visible(rows, search, type) {
+  const query = search.trim().toLowerCase();
+  return rows.filter(row => (!type || type === row.item.type) && name(row).toLowerCase().includes(query));
+}
+
+export function pricePreview(item, draft, rules, unit) {
+  try {
+    const row = offer(item, draft, rules);
+    return `${format(row.buy, unit)}<small>${row.sell === null ? "—" : format(row.sell, unit)}</small>`;
+  } catch { return "Check price"; }
+}
+
+export function list(rows, mode, draft, selected, rules = {}, unit = "cp") {
+  const manage = mode === "manage";
+  if (!rows.length) return `<div class="mv-empty">${icon("box-open")}
+    <p>${mode === "sell" ? "No matching gear to sell. Check your filters, unequip the item and carry a complete lot." : "No matching gear."}</p></div>`;
+  const head = manage ? `<div class="mv-line mv-labels"><span>Trade</span><span>Gear</span><span>Base (${html(unit)})</span><span>Buy / Sell</span></div>` : "";
+  return head + rows.map(row => {
+    const item = row.item;
+    const label = `<span class="mv-item">${image(row.owned ?? item)}<span>${html(name(row))}
+      <small>${html(item.type)} · ${lotLabel(row)}${row.owned ? ` · ${row.count} owned` : ""}</small></span></span>`;
+    if (manage) {
+      const included = !draft.excluded.includes(item.id);
+      return `<div class="mv-line" data-id="${html(item.id)}">
+        <input type="checkbox" aria-label="Trade ${html(item.name)}" name="included" ${included ? "checked" : ""}>${label}
+        <input type="number" min="1" step="1" name="price" aria-label="Base price for ${html(item.name)}"
+          placeholder="${itemPrice(item, rules) || "Ask GM"}" value="${draft.prices[item.id] ?? ""}">
+        <span class="mv-price">${pricePreview(item, draft, rules, unit)}</span></div>`;
+    }
+    return button("select", `${label}<span class="mv-price">${format(row[mode], unit)}</span>`,
+      `data-id="${html(rowId(row))}" aria-pressed="${rowId(row) === selected}"`);
+  }).join("");
+}
+
+export function detail(row, mode, unit) {
+  if (!row) return '<div class="mv-empty">Select gear to review a trade.</div>';
+  const item = row.owned ?? row.item;
+  const max = row.stackable ? Math.min(row.available ?? MAX_LOTS, MAX_LOTS) : 1;
+  return `<div class="mv-art">${image(item)}</div>
+    <h2>${html(name(row))}</h2><small>${html(item.type)} · ${lotLabel(row)} · ${format(row[mode], unit)}</small>
+    <div class="mv-qty">${button("minus", "−", 'aria-label="Decrease quantity"')}
+      <input type="number" name="lots" aria-label="Number of lots" min="1" max="${max}" value="1" step="1">
+      ${button("plus", "+", 'aria-label="Increase quantity"')}</div>
+    <div class="mv-totals" aria-live="polite"></div>`;
+}
+
+export function totals(row, mode, actor, lots, open, online) {
+  try {
+    if (!open) throw new Error("Open this shop in Manage to trade.");
+    if (!actor) throw new Error("Select a character you own.");
+    if (!online) throw new Error("An active GM is needed to trade.");
+    if (row[mode] === null) throw new Error("Ask the GM to set a price for this gear.");
+    const { balance, unit } = purse(actor, row.rules);
+    const { quantity, amount, after } = quote(row, mode, lots, balance, unit);
+    return `<p>Items <strong>${quantity}</strong></p><p>Purse after trade <strong>${format(after, unit)}</strong></p>
+      ${button("trade", `${mode === "buy" ? "Buy" : "Sell"} for ${format(amount, unit)}`, 'class="mv-primary"')}`;
+  } catch (error) {
+    return `<p class="mv-warning">${html(error.message)}</p>`;
+  }
+}

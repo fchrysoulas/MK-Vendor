@@ -1,0 +1,28 @@
+{
+  "id": "mk-vendor",
+  "title": "MK Vendor",
+  "description": "Turn world actors into shops with compendium stock, adjustable prices, token double-click access and player buyback across Foundry game systems.",
+  "authors": [
+    {
+      "name": "Mikrokouneli"
+    }
+  ],
+  "version": "1.0.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "14",
+    "maximum": "14"
+  },
+  "esmodules": [
+    "scripts/main.js"
+  ],
+  "styles": [
+    "styles/mk-vendor.css"
+  ],
+  "url": "https://github.com/fchrysoulas/MK-Vendor",
+  "manifest": "https://github.com/fchrysoulas/MK-Vendor/releases/latest/download/module.json",
+  "download": "https://github.com/fchrysoulas/MK-Vendor/releases/download/v1.0.0/mk-vendor.zip",
+  "readme": "https://github.com/fchrysoulas/MK-Vendor/blob/main/README.md",
+  "changelog": "https://github.com/fchrysoulas/MK-Vendor/releases",
+  "bugs": "https://github.com/fchrysoulas/MK-Vendor/issues"
+}

@@ -1,0 +1,136 @@
+# MK Vendor
+
+Turn a world actor into a shop and let players double-click its token to
+trade. Each shop uses the actor’s name and portrait, its own compendium,
+prices and exclusions. MK Vendor works independently of any campaign or
+game system.
+
+## Install
+
+In Foundry VTT 13 or 14, go to **Setup → Add-on Modules → Install Module**.
+Paste this URL into **Manifest URL** and click **Install**.
+
+```text
+https://github.com/fchrysoulas/MK-Vendor/releases/latest/download/module.json
+```
+
+In your world, enable **MK Vendor** under **Manage Modules**. Give players
+Observer access to the selected Item compendium. Keep one GM connected
+to process purchases and sales.
+
+Use **Update** on the module in Setup for future versions. The module ID
+stays `mk-vendor`, so existing world shop settings carry over.
+
+For manual installation, extract the [release ZIP](https://github.com/fchrysoulas/MK-Vendor/releases/latest/download/mk-vendor.zip)
+inside `Data/modules/mk-vendor/` with Foundry stopped. The file
+`Data/modules/mk-vendor/module.json` should sit alongside `scripts/` and `styles/`.
+
+## Set up a vendor
+
+1. Right-click a world NPC in **Actors** and choose **Manage vendor**.
+   Alternatively, open **Actors → Vendors → Manage** and choose an actor
+   or **New NPC**. The creation dialog offers the world's actor types.
+2. Select an Item compendium. The initial selection looks for packs named
+   Gear, Equipment or Items. Review the selection before opening the shop.
+   Each refresh reads the selected pack and includes new entries.
+3. Clear a checkbox to exclude an item from both buying and selling.
+   Use search and the type filter with **Exclude shown** or **Include shown**
+   to change a group. Switching compendiums clears the draft exclusions and
+   custom prices after confirmation.
+4. Set **Adjustment %** and **Buyback %**, check **Open to players**, and
+   click **Save vendor**. Opening shares the actor’s name and portrait.
+   Place a token for the actor on the scene. Both linked and unlinked
+   tokens use the same shop.
+5. Clear **Open to players** and save to close a shop. Its settings stay
+   in the world, keyed by actor ID.
+
+A player can double-click a visible vendor token with the selection tool.
+The shop opens on **Buy**. GMs keep the usual sheet action. Hidden and secret
+tokens, other tools, and closed shops retain normal Foundry interactions.
+Actor ownership stays unchanged. Players can also open a shop through
+**Actors → Vendors**. Opening a shop makes it available from that menu
+independently of token placement.
+
+## Currency and inventory
+
+MK Vendor uses native Foundry Item compendiums and embedded actor Items.
+It reads common currency, cost and quantity fields automatically. In
+**Configure Settings → MK Vendor**, the GM can set world-wide mappings.
+
+| Setting | Automatic behavior | Example override |
+| --- | --- | --- |
+| Character balance | Checks `coins`, `currency`, `credits`, `money`, `cash` and `gold`, including numeric `value` fields | `system.resources.cash.value` or `vendor` |
+| Currency label | Uses the numeric field name, or credits for a separate purse | `marks` |
+| Item price | Reads `price` or `cost`, including numeric values, coin objects and amounts with a denomination | `system.market.value` |
+| Item quantity | Reads `quantity` or `quantity.value`. Items without a stack field trade individually | `system.stack.size` or `single` |
+
+Paths refer to existing fields under `system`. Use a whole-number balance,
+price and quantity in the same unit. For a multi-coin purse, the base unit
+is copper. The module recognizes 10 cp per sp, 50 cp per ep, 100 cp per gp
+and 1,000 cp per pp. It makes change using the supported denominations.
+
+For systems with currency stored as inventory items or other special
+accounting, choose **vendor** as the character balance. The module also
+uses this separate purse when it finds no native balance field. As GM,
+open **Buy**, select a character, and click **Set purse** to enter a balance.
+This balance starts at zero and is shared across that character’s shops.
+The character’s native funds stay separate. A missing explicitly mapped
+balance blocks checkout until the GM corrects the path.
+
+## Prices
+
+Leave **Base** empty to follow the compendium or enter a positive price
+in the base unit for that vendor. Items marked **Ask GM** need a price
+before trading. Check the quantity mapping if a priced item remains unavailable.
+
+The adjustment takes whole percentages from −99 to +10,000. Positive
+values raise prices and negative values give a discount. The vendor pays
+50% of the adjusted price by default. Set buyback from 0% (purchases only)
+to 100%. For a 10-credit item and a +20% adjustment, the character pays 12
+credits to buy and receives 6 credits to sell at the default rate.
+
+Each price rounds to the nearest base unit per lot with a minimum of one
+for positive rates. Explicit `item-piles.system.quantityForPrice` flags
+define bundles for stackable gear. A three-item lot gives three items per
+purchase and takes three from one stack on resale.
+
+## Trade
+
+Choose an owned character and select gear on **Buy** or **Sell**. Check
+the quantity, total and remaining balance. The gold button confirms the
+trade. The refresh button reloads stock and character data. A macro can
+call `game.modules.get("mk-vendor").api.open()` or pass a world actor ID
+to `open`.
+
+The Sell tab accepts carried, identified, intact, unequipped gear matching
+the vendor’s stock. Extinguish active lights first. Gear matches by compendium
+source. Older copies without a source can match a unique name and type.
+Selling part of a stack leaves the remaining quantity on the character.
+
+Shops have unlimited stock and funds. The character’s inventory and purse
+record each exchange. The NPC inventory and compendium stay unchanged.
+An active GM processes trades in order and rechecks ownership, price,
+availability, quantity and funds. A private chat receipt goes to the trader
+and that GM. If the GM disconnects or a receipt stays pending, check the
+character’s balance and inventory before retrying.
+
+## Development
+
+Use Node.js 24 and the platform ZIP tools (`tar.exe` on Windows or
+`zip` and `unzip` on Linux and macOS). Run `npm test` and `npm run build`.
+The build produces `dist/module.json` and `dist/mk-vendor.zip`.
+
+In a test world, sign in as GM and as a player owning one character.
+Double-click a vendor token from both clients. Check that the player sees
+the shop and the GM sees the actor sheet. Buy two lots, sell one back,
+then compare the inventory and purse with the receipts. Close the shop
+and verify the player menu updates.
+
+### Publishing a new version
+
+1. Update `version` and the matching version in `download` in `module.json`.
+   Keep the `manifest` URL stable.
+2. Run `npm test` and `npm run build`. Commit and push the changes to GitHub.
+3. Tag that commit with the corresponding version, for example `v1.0.1`,
+   and push the tag. GitHub Actions checks the tag and manifest, runs the
+   tests, and publishes both files together as a GitHub release.

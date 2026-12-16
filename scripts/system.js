@@ -102,6 +102,27 @@ export function money(amount, unit = "cp") {
     .map(([key, value]) => `${value} ${key}`).join(" ") || "0 cp";
 }
 
+// Coin shops accept the same notation the shop displays. A bare integer
+// always uses the same base unit as the vendor's price fields.
+export function parseVendorFunds(value, unit) {
+  const text = value.trim().toLowerCase();
+  if (!text) return undefined;
+  if (/^\d+$/u.test(text) && valid(Number(text))) return Number(text);
+  if (unit === "cp") {
+    let remaining = text;
+    let amount = 0;
+    while (remaining) {
+      const match = /^(\d+)\s*(pp|gp|ep|sp|cp)\s*/u.exec(remaining);
+      if (!match) break;
+      amount += Number(match[1]) * DENOMINATIONS[match[2]];
+      remaining = remaining.slice(match[0].length);
+    }
+    if (!remaining && valid(amount)) return amount;
+    throw new Error("Enter whole copper pieces or coins such as 12 gp 5 sp. Leave blank for unlimited funds.");
+  }
+  throw new Error("Enter a nonnegative whole amount or leave vendor funds blank for unlimited funds.");
+}
+
 // Read stored data instead of computed totals. A mapped field that is missing
 // or malformed blocks checkout rather than switching the character's account.
 export function purse(actor, rules = {}) {

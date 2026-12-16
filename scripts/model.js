@@ -68,6 +68,9 @@ export function validateShop(shop) {
   if (!Number.isSafeInteger(shop.buyback) || shop.buyback < 0 || shop.buyback > 100) {
     throw new Error("Enter a whole buyback rate between 0% and 100%.");
   }
+  if (shop.funds !== undefined && (!Number.isSafeInteger(shop.funds) || shop.funds < 0)) {
+    throw new Error("Vendor funds must be a nonnegative whole amount. Leave blank for unlimited funds.");
+  }
   const { sources } = normalizeShop(shop);
   if (typeof shop.open !== "boolean" || !Array.isArray(sources)) throw new Error("Check this vendor’s settings.");
   const seen = new Set();
@@ -112,7 +115,8 @@ export function offer(item, shop, rules = {}, source = activeSources(shop).find(
   const stackable = !!path;
   const buy = count !== null && (stackable || lot === 1) && base > 0 && Number.isSafeInteger(lot) && lot > 0 ? percent(base, 100 + shop.margin) : null;
   const inStock = source?.quantities?.[item.id];
-  return { item, lot, rules, stackable, inStock, buy, sell: buy === null ? null : percent(buy, shop.buyback) };
+  return { item, lot, rules, stackable, inStock, vendorFunds: shop.funds,
+    buy, sell: buy === null ? null : percent(buy, shop.buyback) };
 }
 
 export function stock(items, shop, rules = {}, complete = true) {
@@ -181,5 +185,12 @@ export function quote(row, side, lots, balance, unit) {
     }
   }
   if (after < 0) throw new Error(`You need ${money(-after, unit)} more.`);
+  // Use the rounded lot total actually exchanged. Omitted funds are
+  // unlimited, while a balance of zero can be replenished by purchases.
+  if (row.vendorFunds !== undefined) {
+    total.fundsAfter = row.vendorFunds + (side === "buy" ? amount : -amount);
+    if (!Number.isSafeInteger(total.fundsAfter)) throw new Error("Check the vendor’s funds.");
+    if (total.fundsAfter < 0) throw new Error("This vendor can’t afford this sale.");
+  }
   return total;
 }

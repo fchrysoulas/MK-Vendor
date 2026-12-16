@@ -2,7 +2,7 @@
 
 Turn a world actor into a shop and let players double-click its token to
 trade. Each shop combines gear from one or more Item compendiums. The GM
-chooses the sources, exclusions, stock counts and prices for each NPC. MK Vendor works
+chooses the sources, exclusions, stock counts, prices and funds for each NPC. MK Vendor works
 independently of any campaign or game system.
 
 ## Install
@@ -39,7 +39,8 @@ inside `Data/modules/mk-vendor/` with Foundry stopped. The file
    only the displayed rows. Click **All items** to review the combined list.
 4. Enter a count in **Stock** for any item with a limited supply. Leave
    the field blank for unlimited stock.
-5. Set **Adjustment %** and **Buyback %**, check **Open to players**, and
+5. Leave **Vendor funds** blank for unlimited money or enter a starting balance.
+   Set **Adjustment %** and **Buyback %**, check **Open to players**, and
    click **Save vendor**. Opening shares the actor’s name and portrait.
    Place a token for the actor on the scene. Both linked and unlinked
    tokens use the same shop.
@@ -82,7 +83,25 @@ vendor has at least three. Selling one lot back brings the count to four.
 
 Enter a new count to restock manually, or clear the field to restore unlimited
 stock. If another trade changes the shop during an edit, refresh before saving
-to see the current counts.
+to see the current counts and balance.
+
+## Vendor funds
+
+New and existing shops have unlimited funds by default. In **Manage vendor**,
+enter a whole amount in **Vendor funds** and click **Save vendor**. In a coin
+system, enter copper pieces or a combination such as `12 gp 5 sp`. Enter `0`
+for an empty purse. Clear the field and save to restore unlimited funds.
+
+All tokens and compendiums of one vendor share a balance. Each purchase adds
+the price the character pays. Each sale subtracts the buyback payout.
+For example, a vendor with 20 credits who sells an item for 12 credits has 32.
+Buying it back at 50% leaves the vendor with 26 credits.
+
+Only GMs see the vendor’s balance in the shop. Players see their own purse
+and trade amounts. If the vendor cannot cover the full payout, the player
+sees a warning and keeps the items. The GM checks funds again at checkout.
+The balance is stored with stock in Foundry’s shared world settings, so it
+can be read by scripts with access to those settings.
 
 ## Currency and inventory
 
@@ -142,13 +161,13 @@ when all active compendiums are available. Excluded copies count toward
 this uniqueness check.
 Selling part of a stack leaves the remaining quantity on the character.
 
-Vendors have unlimited funds. Each exchange updates the character’s inventory
-and purse and any limited stock in the shop. The NPC inventory and source
-compendiums stay unchanged.
+Each exchange updates the character’s inventory and purse, plus any limited
+stock and funds in the shop. The NPC’s own inventory and currency and the
+source compendiums stay unchanged.
 An active GM processes trades in order and rechecks ownership, price,
 availability, quantity and funds. A private chat receipt goes to the trader
 and that GM. If the GM disconnects or a receipt stays pending, check the
-character’s balance, inventory and the vendor’s stock before retrying.
+character’s inventory, the vendor’s stock and both balances before retrying.
 
 ## Development
 
@@ -160,8 +179,9 @@ In a test world, sign in as GM and as a player owning one character.
 Double-click a vendor token from both clients. Check that the player sees
 the shop and the GM sees the actor sheet. Set stock to two complete lots.
 Buy both, check **Sold out**, sell one back, then compare the inventory,
-stock count and purse with the receipts. Close the shop
-and verify the player menu updates.
+stock count and both balances with the receipts. Set vendor funds to zero,
+verify a sale is blocked, then clear the field and try again. Check that only
+the GM sees the vendor’s balance. Close the shop and verify the player menu updates.
 
 ### Publishing a new version
 

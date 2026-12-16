@@ -49,11 +49,17 @@ export function sourcePanel(draft, items, labels, selected) {
 }
 
 export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, labels = new Map(), loadError, account = purse(actor) }) {
-  const manage = mode === "manage";
+  const manage = gm && mode === "manage";
   const add = gm ? button("new", `${icon("plus")} New NPC`) : "";
   if (!vendor) return `<div class="mv-empty">${icon("store")}<h2>Vendor stalls</h2>
     <p>${gm ? "Create an NPC to set up your first shop." : "There are no open shops."}</p>${add}</div>`;
   const { unit, balance } = account;
+  const coins = unit === "cp";
+  const funds = draft.funds;
+  const fundsHint = coins ? "Enter copper or coins such as 12 gp 5 sp. Leave blank for unlimited funds."
+    : "Enter a whole amount. Leave blank for unlimited funds.";
+  const vendorBalance = gm && !manage
+    ? `<strong class="mv-vendor-balance">Vendor funds · ${funds === undefined ? "Unlimited" : format(funds, unit)}</strong>` : "";
   const tabs = [["buy", "bag-shopping", "Buy"], ["sell", "coins", "Sell"]];
   if (gm) tabs.push(["manage", "sliders", "Manage"]);
   const chooser = vendors.map(npc => option(npc.id, npc.name + (gm && !saved[npc.id]?.open
@@ -62,12 +68,15 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
   return `<header class="mv-head">
     ${image(vendor)}
     <label>Vendor<select name="vendor">${chooser}</select></label>
-    ${manage ? add : `<label>Character<select name="actor">${players.map(pc => option(pc.id, pc.name, actor?.id)).join("")
+    ${manage ? `<label class="mv-cash" title="${fundsHint}">Vendor funds (${html(unit)})
+      <input type="text" name="funds" placeholder="Unlimited" autocomplete="off" maxlength="80"
+        value="${funds === undefined ? "" : coins ? format(funds, unit) : html(funds)}"></label>${add}`
+      : `<label>Character<select name="actor">${players.map(pc => option(pc.id, pc.name, actor?.id)).join("")
       || option("", "No owned characters")}</select></label>
-      <div class="mv-funds">${account.separate ? "Vendor purse" : "Purse"}<strong>${icon("coins")} ${balance === null ? "—" : format(balance, unit)}</strong></div>${gm && actor && account.separate ? button("purse", "Set purse") : ""}`}
+      <div class="mv-funds">${account.separate ? "Trade purse" : "Purse"}<strong>${icon("coins")} ${balance === null ? "—" : format(balance, unit)}</strong></div>${gm && actor && account.separate ? button("purse", "Set purse") : ""}`}
     </header>
     <nav>${tabs.map(([key, symbol, label]) => button(key, `${icon(symbol)} ${label}`, `aria-pressed="${mode === key}"`)).join("")}
-    <span>${manage ? "Shop settings" : draft.open ? `Buys back at ${draft.buyback}%` : "Closed"}</span>
+    <span>${vendorBalance}${manage ? "Shop settings" : draft.open ? `Buys back at ${draft.buyback}%` : "Closed"}</span>
     ${button("refresh", icon("rotate-right"), 'title="Refresh shop" aria-label="Refresh shop"')}</nav>
     ${manage ? `<div class="mv-settings">
       <label>Item compendiums<select name="pack">${addOptions(packs, draft)}</select></label>
@@ -89,8 +98,8 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
       <section class="mv-list" aria-label="Gear"></section>
       ${manage ? "" : '<aside class="mv-detail"></aside>'}
     </div>
-    ${manage ? `<footer><small>Stock counts individual items. Leave blank for unlimited (∞) or enter 0 for sold out.
-      Uncheck an item to exclude it from buying and selling.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
+    ${manage ? `<footer><small>Leave vendor funds or stock blank for unlimited. ${coins ? "Enter funds in cp or as 12 gp 5 sp." : "Use whole amounts."}
+      Stock counts individual items. Enter 0 for sold out.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
 }
 
 export function visible(rows, search, type, pack) {

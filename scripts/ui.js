@@ -1,4 +1,4 @@
-import { canTrade, isNPC, purse, setPurse, systemRules, vendorTypes } from "./system.js";
+import { canTrade, isNPC, parseVendorFunds, purse, setPurse, systemRules, vendorTypes } from "./system.js";
 import { activeSources, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setQuantity, setSource, stock, validateShop } from "./model.js";
 import { catalogue, saveShop, shops, tradeRequest } from "./trade.js";
 import { escapeHTML as html } from "./requests.js";
@@ -276,6 +276,9 @@ export function createVendorUI(game, requests) {
         return;
       }
       if (action === "save") {
+        const funds = parseVendorFunds(this.find('[name="funds"]').value, this.account.unit);
+        if (funds === undefined) delete this.draft.funds;
+        else this.draft.funds = funds;
         validateShop(this.draft);
         await saveShop(game, this.vendorId, this.draft, this.previous);
         ui.notifications.info("Vendor saved.");

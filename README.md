@@ -2,7 +2,7 @@
 
 Turn a world actor into a shop and let players double-click its token to
 trade. Each shop combines gear from one or more Item compendiums. The GM
-chooses the sources, exclusions and prices for each NPC. MK Vendor works
+chooses the sources, exclusions, stock counts and prices for each NPC. MK Vendor works
 independently of any campaign or game system.
 
 ## Install
@@ -37,15 +37,17 @@ inside `Data/modules/mk-vendor/` with Foundry stopped. The file
    checkbox to exclude it from buying and selling at this vendor. Use search
    and type filters with **Exclude shown** or **Include shown** to change
    only the displayed rows. Click **All items** to review the combined list.
-4. Set **Adjustment %** and **Buyback %**, check **Open to players**, and
+4. Enter a count in **Stock** for any item with a limited supply. Leave
+   the field blank for unlimited stock.
+5. Set **Adjustment %** and **Buyback %**, check **Open to players**, and
    click **Save vendor**. Opening shares the actor’s name and portrait.
    Place a token for the actor on the scene. Both linked and unlinked
    tokens use the same shop.
-5. Clear **Open to players** and save to close a shop. Its settings stay
+6. Clear **Open to players** and save to close a shop. Its settings stay
    in the world, keyed by actor ID.
 
 The same item can appear in several compendiums. Each copy has its own
-checkbox and base price. The vendor remembers these choices if you remove
+checkbox, stock count and base price. The vendor remembers these choices if you remove
 and later add the same compendium. Shops created in version 1.0 retain
 their original pack, exclusions, prices, adjustment and buyback rate.
 
@@ -58,6 +60,29 @@ tokens, other tools, and closed shops retain normal Foundry interactions.
 Actor ownership stays unchanged. Players can also open a shop through
 **Actors → Vendors**. Opening a shop makes it available from that menu
 independently of token placement.
+
+## Stock
+
+Open **Manage vendor**, edit the **Stock** column and click **Save vendor**.
+All existing items and newly discovered gear start with unlimited stock.
+
+| Stock field | What players see |
+| --- | --- |
+| Blank (∞) | Unlimited supply. Buying and selling leave it unlimited. |
+| Positive whole number | The number of individual units remaining. |
+| 0 | Sold out. The vendor can still buy the item back when buyback is enabled. |
+
+A purchase subtracts the units acquired. Selling to a vendor adds the units
+to that vendor’s matching compendium entry. These counts are shared by all
+players and all tokens of the same vendor. Another NPC keeps separate stock.
+
+For example, a vendor has seven candles and sells them in lots of three.
+Buying two lots leaves one candle. The next lot becomes available once the
+vendor has at least three. Selling one lot back brings the count to four.
+
+Enter a new count to restock manually, or clear the field to restore unlimited
+stock. If another trade changes the shop during an edit, refresh before saving
+to see the current counts.
 
 ## Currency and inventory
 
@@ -117,12 +142,13 @@ when all active compendiums are available. Excluded copies count toward
 this uniqueness check.
 Selling part of a stack leaves the remaining quantity on the character.
 
-Shops have unlimited stock and funds. The character’s inventory and purse
-record each exchange. The NPC inventory and source compendiums stay unchanged.
+Vendors have unlimited funds. Each exchange updates the character’s inventory
+and purse and any limited stock in the shop. The NPC inventory and source
+compendiums stay unchanged.
 An active GM processes trades in order and rechecks ownership, price,
 availability, quantity and funds. A private chat receipt goes to the trader
 and that GM. If the GM disconnects or a receipt stays pending, check the
-character’s balance and inventory before retrying.
+character’s balance, inventory and the vendor’s stock before retrying.
 
 ## Development
 
@@ -132,8 +158,9 @@ The build produces `dist/module.json` and `dist/mk-vendor.zip`.
 
 In a test world, sign in as GM and as a player owning one character.
 Double-click a vendor token from both clients. Check that the player sees
-the shop and the GM sees the actor sheet. Buy two lots, sell one back,
-then compare the inventory and purse with the receipts. Close the shop
+the shop and the GM sees the actor sheet. Set stock to two complete lots.
+Buy both, check **Sold out**, sell one back, then compare the inventory,
+stock count and purse with the receipts. Close the shop
 and verify the player menu updates.
 
 ### Publishing a new version
@@ -141,6 +168,6 @@ and verify the player menu updates.
 1. Update `version` and the matching version in `download` in `module.json`.
    Keep the `manifest` URL stable.
 2. Run `npm test` and `npm run build`. Commit and push the changes to GitHub.
-3. Tag that commit with the corresponding version, for example `v1.1.1`,
+3. Tag that commit with the corresponding version, for example `v1.2.1`,
    and push the tag. GitHub Actions checks the tag and manifest, runs the
    tests, and publishes both files together as a GitHub release.

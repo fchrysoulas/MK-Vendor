@@ -24,7 +24,7 @@ export function setSource(shop, pack, enabled) {
     if (source) delete source.disabled;
     else shop.sources.push({ pack, excluded: [], prices: {} });
   } else if (source) {
-    if (source.excluded.length || Object.keys(source.prices).length) source.disabled = true;
+    if (source.excluded.length || Object.keys(source.prices).length || Object.keys(source.quantities ?? {}).length) source.disabled = true;
     else shop.sources.splice(shop.sources.indexOf(source), 1);
   }
 }
@@ -35,6 +35,20 @@ export function sourcePack(uuid) {
 
 export function itemPack(item) {
   return item.pack ?? sourcePack(item.uuid);
+}
+
+// Missing entries mean unlimited. Zero is a saved count, including after a
+// purchase empties the shelf. Counts are individual items, independent of lots.
+export function setQuantity(source, id, count) {
+  if (count === undefined) {
+    if (source.quantities) {
+      delete source.quantities[id];
+      if (!Object.keys(source.quantities).length) delete source.quantities;
+    }
+  } else {
+    source.quantities ??= {};
+    source.quantities[id] = count;
+  }
 }
 
 export function setIncluded(shop, items, included) {
@@ -62,6 +76,11 @@ export function validateShop(shop) {
       || !Array.isArray(source.excluded) || !source.prices || typeof source.prices !== "object"
       || Array.isArray(source.prices)) throw new Error("Check this vendor’s compendiums.");
     seen.add(source.pack);
+    if (source.quantities !== undefined && (!source.quantities || typeof source.quantities !== "object"
+      || Array.isArray(source.quantities)
+      || !Object.values(source.quantities).every(value => Number.isSafeInteger(value) && value >= 0))) {
+      throw new Error("Stock must be a whole number of units, zero or more. Leave it blank for unlimited stock.");
+    }
     if (!Object.values(source.prices).every(value => Number.isSafeInteger(value) && value > 0)) {
       throw new Error("Enter positive whole prices or clear the fields to use compendium prices.");
     }
@@ -92,7 +111,8 @@ export function offer(item, shop, rules = {}, source = activeSources(shop).find(
   const { count, path } = stack(item, rules);
   const stackable = !!path;
   const buy = count !== null && (stackable || lot === 1) && base > 0 && Number.isSafeInteger(lot) && lot > 0 ? percent(base, 100 + shop.margin) : null;
-  return { item, lot, rules, stackable, buy, sell: buy === null ? null : percent(buy, shop.buyback) };
+  const inStock = source?.quantities?.[item.id];
+  return { item, lot, rules, stackable, inStock, buy, sell: buy === null ? null : percent(buy, shop.buyback) };
 }
 
 export function stock(items, shop, rules = {}, complete = true) {
@@ -151,6 +171,15 @@ export function quote(row, side, lots, balance, unit) {
   const after = balance + (side === "buy" ? -amount : amount);
   if (!Number.isSafeInteger(balance) || !Number.isSafeInteger(after) || !Number.isSafeInteger(quantity)
     || !Number.isSafeInteger(amount)) throw new Error("Check the price and the character’s balance.");
+  const total = { amount, quantity, after };
+  if (row.inStock !== undefined) {
+    total.stockAfter = row.inStock + (side === "buy" ? -quantity : quantity);
+    if (!Number.isSafeInteger(total.stockAfter)) throw new Error("Check the vendor’s stock quantity.");
+    if (total.stockAfter < 0) {
+      if (!row.inStock) throw new Error("Sold out.");
+      throw new Error(`Only ${row.inStock} in stock. Choose fewer items.`);
+    }
+  }
   if (after < 0) throw new Error(`You need ${money(-after, unit)} more.`);
-  return { amount, quantity, after };
+  return total;
 }

@@ -68,7 +68,7 @@ export function createRequests(game, runtime) {
     const waiting = Promise.withResolvers();
     pending.set(id, { ...waiting, gm });
     const timer = setTimeout(() => waiting.reject(new Error(
-      "Trade unconfirmed. Check the receipt and inventory before retrying.")), 30000);
+      "Trade unconfirmed. Check the receipt, inventory and vendor stock before retrying.")), 30000);
     void Promise.resolve().then(() => runtime.send({
       content: "<p>MK Vendor · Checking trade…</p>",
       whisper: [...new Set([game.user.id, gm])],

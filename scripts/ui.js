@@ -1,5 +1,5 @@
 import { canTrade, isNPC, purse, setPurse, systemRules, vendorTypes } from "./system.js";
-import { activeSources, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setSource, stock, validateShop } from "./model.js";
+import { activeSources, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setQuantity, setSource, stock, validateShop } from "./model.js";
 import { catalogue, saveShop, shops, tradeRequest } from "./trade.js";
 import { escapeHTML as html } from "./requests.js";
 import { addOptions, detail, frame, list, pricePreview, rowId, sourceLabels, sourcePanel, totals, visible } from "./view.js";
@@ -93,6 +93,35 @@ export function createVendorUI(game, requests) {
 
     find(selector) { return this.root.querySelector(selector); }
 
+    // Stock updates arrive on every open shop. Keep the current filters and
+    // selection, and re-check the requested quantity against the new balance.
+    async reloadStock(keepQuantity = true) {
+      if (!this.vendorId || !this.root) return this.render({ force: true });
+      const { vendorId, mode, selected, filter } = this;
+      const search = this.find('[name="search"]').value;
+      const category = this.find('[name="category"]').value;
+      const source = this.find('[name="source"]')?.value;
+      const quantity = this.find('[name="lots"]')?.value;
+      const offset = this.find(".mv-list").scrollTop;
+      const sidebar = this.find(".mv-sources")?.scrollTop;
+      await this.render({ force: true });
+      if (this.vendorId !== vendorId || this.mode !== mode || !this.rendered) return;
+      this.find('[name="search"]').value = search;
+      this.find('[name="category"]').value = category;
+      const picker = this.find('[name="source"]');
+      if (picker && source && this.labels.has(source)) picker.value = source;
+      if (filter && activeSources(this.draft).some(s => s.pack === filter)) this.filter = filter;
+      this.selected = selected;
+      this.drawList();
+      this.find(".mv-list").scrollTop = offset;
+      if (sidebar) this.find(".mv-sources").scrollTop = sidebar;
+      const field = this.find('[name="lots"]');
+      if (field && keepQuantity && quantity && this.selected === selected) {
+        field.value = quantity;
+        this.drawTotals();
+      }
+    }
+
     drawSources() {
       const panel = this.find(".mv-sources");
       const scroll = panel.scrollTop;
@@ -149,7 +178,7 @@ export function createVendorUI(game, requests) {
     drawDetail() {
       this.row = this.shown.find(row => rowId(row) === this.selected);
       this.find(".mv-detail").innerHTML = detail(this.row, this.mode, this.account.unit);
-      if (this.row) this.drawTotals();
+      if (this.find('[name="lots"]')) this.drawTotals();
     }
 
     drawTotals() {
@@ -168,7 +197,11 @@ export function createVendorUI(game, requests) {
         setIncluded(this.draft, [item], field.checked);
         this.drawSources();
       } else if (field.name === "open") this.draft.open = field.checked;
-      else if (field.name === "price") {
+      else if (field.name === "stock") {
+        const source = activeSources(this.draft).find(s => s.pack === itemPack(item));
+        const blank = field.value === "" && !field.validity.badInput;
+        setQuantity(source, item.id, blank ? undefined : field.valueAsNumber);
+      } else if (field.name === "price") {
         const source = activeSources(this.draft).find(s => s.pack === itemPack(item));
         if (field.value === "") delete source.prices[item.id];
         else source.prices[item.id] = field.valueAsNumber;
@@ -239,23 +272,7 @@ export function createVendorUI(game, requests) {
         button.disabled = true;
         button.textContent = "Trading…";
         try { ui.notifications.info(await requests.submit(request)); }
-        finally {
-          if (this.rendered) {
-            const search = this.find('[name="search"]').value;
-            const category = this.find('[name="category"]').value;
-            const source = this.find('[name="source"]')?.value;
-            const offset = this.find(".mv-list").scrollTop;
-            await this.render({ force: true });
-            if (this.vendorId === request.vendorId && this.mode === request.side) {
-              this.find('[name="search"]').value = search;
-              this.find('[name="category"]').value = category;
-              const filter = this.find('[name="source"]');
-              if (filter && source && this.labels.has(source)) filter.value = source;
-              this.drawList();
-              this.find(".mv-list").scrollTop = offset;
-            }
-          }
-        }
+        finally { if (this.rendered) await this.reloadStock(false); }
         return;
       }
       if (action === "save") {
@@ -299,7 +316,7 @@ export function createVendorUI(game, requests) {
   return {
     open: (id, mode) => app.open(id, mode).catch(notify),
     refresh: () => {
-      if (app.rendered && !app.busy && !app.dirty) void app.render({ force: true }).catch(notify);
+      if (app.rendered && !app.busy && !app.dirty) void app.reloadStock().catch(notify);
     },
   };
 }

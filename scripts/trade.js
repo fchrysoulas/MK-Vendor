@@ -1,14 +1,27 @@
-import { activeSources, gear, itemPack, itemSource, normalizeShop, quote, resale, sourcePack, stock, validateShop } from "./model.js";
+import { activeSources, gear, itemPack, itemSource, normalizeShop, quote, resale, setQuantity, sourcePack, stock, validateShop } from "./model.js";
 import { MODULE, canTrade, isNPC, money, preparePurchase, purse, stack, systemRules } from "./system.js";
 
 export function shops(game) {
   return game.settings.get(MODULE, "shops");
 }
 
-export async function saveShop(game, vendorId, draft, previous) {
+// A settings save and a trade both write the shop registry. Serialize them on
+// the GM client so a queued request always checks the latest committed stock.
+const writes = new WeakMap();
+function serialize(game, task) {
+  const result = (writes.get(game) ?? Promise.resolve()).then(task);
+  writes.set(game, result.catch(() => {}));
+  return result;
+}
+
+export function saveShop(game, vendorId, draft, previous) {
+  return serialize(game, () => save(game, vendorId, draft, previous));
+}
+
+async function save(game, vendorId, draft, previous) {
   const current = shops(game);
   if (!game.user.isGM || !isNPC(game.actors.get(vendorId), systemRules(game))) throw new Error("Choose a world NPC as GM.");
-  if (JSON.stringify(current[vendorId]) !== previous) throw new Error("Vendor settings changed. Reopen this shop.");
+  if (JSON.stringify(current[vendorId]) !== previous) throw new Error("Vendor settings or stock changed. Refresh before editing.");
   validateShop(draft);
   if (draft.open) {
     for (const { pack } of activeSources(draft)) {
@@ -70,14 +83,52 @@ function itemOperation(actor, row, quantity, newId) {
   return { ...base, action: "update", updates: [{ _id: row.owned.id, ["system." + stack(row.owned, row.rules).path]: remaining }] };
 }
 
-const UNCERTAIN = "Trade interrupted. Ask the GM to check the balance and inventory before retrying.";
+const UNCERTAIN = "Trade interrupted. Ask the GM to check the balance, inventory and vendor stock before retrying.";
 
-// Foundry 13 has separate document writes. Reserve the coins, then restore the exact
-// denominations if an inventory operation is vetoed. A hook can throw after a successful write.
-async function commitSeparate(actor, op, wallet, rollback, state) {
+function stockUpdate(game, vendorId, row, total) {
+  if (total.stockAfter === undefined) return null;
+  const registry = shops(game);
+  const before = registry[vendorId];
+  const after = structuredClone(normalizeShop(before));
+  const source = activeSources(after).find(entry => entry.pack === itemPack(row.item));
+  if (source?.quantities?.[row.item.id] !== row.inStock) throw new Error("Vendor stock changed. Refresh the shop.");
+  setQuantity(source, row.item.id, total.stockAfter);
+  const value = { ...registry, [vendorId]: after };
+  const matches = expected => JSON.stringify(shops(game)[vendorId]) === JSON.stringify(expected);
+  return {
+    applied: () => matches(after),
+    operation() {
+      const setting = game.settings.get(MODULE, "shops", { document: true });
+      if (!setting?._id) throw new Error("Cannot update the vendor’s saved stock.");
+      return { action: "update", documentName: "Setting", updates: [{ _id: setting._id, value: JSON.stringify(value) }] };
+    },
+    async reserve() {
+      await game.settings.set(MODULE, "shops", value);
+      if (!matches(after)) throw new Error("Could not save vendor stock.");
+    },
+    async restore() {
+      if (matches(before)) return;
+      if (!matches(after)) throw new Error(UNCERTAIN);
+      await game.settings.set(MODULE, "shops", { ...shops(game), [vendorId]: before });
+      if (!matches(before)) throw new Error(UNCERTAIN);
+    },
+  };
+}
+
+// Foundry 13 writes documents separately. Reserve stock before transferring
+// funds, and restore both if the inventory operation is vetoed.
+async function commitSeparate(actor, op, wallet, rollback, state, supply) {
+  let walletStarted = false;
+  let itemStarted = false;
   try {
+    if (supply) {
+      await supply.reserve();
+      if (!state.refunded() || !state.unchanged()) throw new Error("Trade changed during checkout.");
+    }
+    walletStarted = true;
     await actor.update(wallet);
-    if (!state.paid() || !state.unchanged()) throw new Error("Trade changed during checkout.");
+    if (!state.paid() || !state.unchanged() || !state.stocked()) throw new Error("Trade changed during checkout.");
+    itemStarted = true;
     if (op.action === "create") {
       await actor.createEmbeddedDocuments("Item", op.data, { keepId: true, renderSheet: false });
     } else if (op.action === "delete") {
@@ -87,18 +138,18 @@ async function commitSeparate(actor, op, wallet, rollback, state) {
     }
     if (!state.complete()) throw new Error("Inventory update cancelled.");
   } catch (failure) {
-    if (state.complete() && state.paid()) return;
-    if (!state.unchanged()) throw new Error(UNCERTAIN, { cause: failure });
-    if (state.paid()) {
-      try { await actor.update(rollback); }
-      catch (error) { throw new Error(UNCERTAIN, { cause: error }); }
-    }
-    if (!state.refunded()) throw new Error(UNCERTAIN, { cause: failure });
-    throw new Error("Trade cancelled. Balance and inventory are unchanged.", { cause: failure });
+    if (itemStarted && state.complete() && state.paid() && state.stocked()) return;
+    if (itemStarted && !state.unchanged()) throw new Error(UNCERTAIN, { cause: failure });
+    try {
+      try { if (walletStarted && state.paid()) await actor.update(rollback); }
+      finally { if (supply) await supply.restore(); }
+    } catch (error) { throw new Error(UNCERTAIN, { cause: error }); }
+    if (!state.refunded() || !state.unchanged()) throw new Error(UNCERTAIN, { cause: failure });
+    throw new Error("Trade cancelled. Balance, inventory and stock are unchanged.", { cause: failure });
   }
 }
 
-async function commit(actor, row, total, { randomID, modifyBatch }) {
+async function commit(actor, row, total, { randomID, modifyBatch }, supply) {
   const account = purse(actor, row.rules);
   const wallet = { [account.path]: account.encode(total.after) };
   const rollback = { [account.path]: account.before };
@@ -107,6 +158,7 @@ async function commit(actor, row, total, { randomID, modifyBatch }) {
   const op = itemOperation(actor, row, total.quantity, id);
   const count = () => actor.items.has(id) ? stack(actor.items.get(id), row.rules).count : undefined;
   const state = {
+    stocked: () => !supply || supply.applied(),
     paid: () => purse(actor, row.rules).balance === total.after,
     refunded: () => purse(actor, row.rules).balance === account.balance,
     unchanged: () => row.owned ? count() === row.count : !actor.items.has(id),
@@ -114,11 +166,13 @@ async function commit(actor, row, total, { randomID, modifyBatch }) {
   };
   if (!state.unchanged()) throw new Error("Inventory changed. Refresh the shop.");
   if (modifyBatch) {
-    await modifyBatch([{ action: "update", documentName: "Actor", updates: [{ _id: actor.id, ...wallet }] }, op]);
+    const operations = [{ action: "update", documentName: "Actor", updates: [{ _id: actor.id, ...wallet }] }, op];
+    if (supply) operations.push(supply.operation());
+    await modifyBatch(operations);
   } else {
-    await commitSeparate(actor, op, wallet, rollback, state);
+    await commitSeparate(actor, op, wallet, rollback, state, supply);
   }
-  if (!state.paid() || !state.complete()) throw new Error(UNCERTAIN);
+  if (!state.paid() || !state.complete() || !state.stocked()) throw new Error(UNCERTAIN);
 }
 
 function participants(game, userId, request) {
@@ -137,7 +191,11 @@ function participants(game, userId, request) {
 
 // Only the elected GM calls this. Rebuild the offer from live documents inside the
 // queue. The player's quote is a stale-price check, never the source of a payout.
-export async function checkout(game, userId, request, runtime, deadline) {
+export function checkout(game, userId, request, runtime, deadline) {
+  return serialize(game, () => processTrade(game, userId, request, runtime, deadline));
+}
+
+async function processTrade(game, userId, request, runtime, deadline) {
   const selected = participants(game, userId, request);
   const buying = request.side === "buy";
   // Only legacy resales without a source need a full cross-pack name check.
@@ -165,7 +223,7 @@ export async function checkout(game, userId, request, runtime, deadline) {
   if (request.amount !== total.amount || request.quantity !== total.quantity) {
     throw new Error("The price or lot size changed. Review the new price.");
   }
-  await commit(actor, row, total, runtime);
+  await commit(actor, row, total, runtime, stockUpdate(game, vendor.id, row, total));
   return `${actor.name} ${buying ? "bought" : "sold"} ${total.quantity} × ${row.item.name} ${buying ? "from" : "to"} ${vendor.name} for ${money(total.amount, account.unit)}.`;
 }
 

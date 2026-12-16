@@ -6,13 +6,13 @@ import { test } from "node:test";
 
 import { buildVendor } from "../tools/build.mjs";
 import {
-  activeSources, defaultShop, gear, normalizeShop, offer, quote, resale, setIncluded, setSource, stock, validateShop,
+  activeSources, defaultShop, gear, normalizeShop, offer, quote, resale, setIncluded, setQuantity, setSource, stock, validateShop,
 } from "../scripts/model.js";
 import { MODULE, change, copper, money, purse, setPurse, systemRules, vendorTypes } from "../scripts/system.js";
 import { bindDirectory, bindToken, registerInteractions } from "../scripts/interaction.js";
 import { catalogue, checkout, saveShop, tradeRequest } from "../scripts/trade.js";
 import { createRequests } from "../scripts/requests.js";
-import { frame, list, rowId, sourceLabels, sourcePanel, totals, visible } from "../scripts/view.js";
+import { detail, frame, list, rowId, sourceLabels, sourcePanel, totals, visible } from "../scripts/view.js";
 
 const packId = "supplies.gear";
 const collection = entries => {
@@ -240,6 +240,169 @@ test("a removed source is rechecked while awaiting documents and repeated titles
   second.getDocuments = async () => { setSource(shop, secondId, false); return [copy]; };
   await assert.rejects(run(request), /changed/);
   assert.equal(actor.items.size, 0);
+});
+
+async function limited(quantities) {
+  const f = fixture();
+  const { game, shop, actor, items } = f;
+  const draft = normalizeShop(structuredClone(shop));
+  draft.sources[0].quantities = quantities;
+  await saveShop(game, "npc", draft, JSON.stringify(shop));
+  const current = () => game.settings.get(MODULE, "shops").npc;
+  const remaining = id => current().sources[0].quantities?.[id];
+  const offers = () => stock(items, current(), systemRules(game));
+  const buy = (lots = 1, id = "bag") => tradeRequest("npc", actor, offers().find(o => o.item.id === id), "buy", lots);
+  const sell = lots => tradeRequest("npc", actor, resale(actor.items.contents, offers())[0], "sell", lots);
+  return { ...f, current, remaining, offers, buy, sell };
+}
+
+test("stock defaults to unlimited, accepts zero and clears back to unlimited without a registry write on trades", async () => {
+  const { shop, game, run, buy, sell, items } = fixture();
+  const draft = normalizeShop(structuredClone(shop));
+  const source = draft.sources[0];
+  assert.equal(offer(items[0], draft).inStock, undefined);
+  for (const bad of [-1, 0.1, null, NaN, "2", Number.MAX_SAFE_INTEGER + 1]) {
+    setQuantity(source, "bag", bad);
+    assert.throws(() => validateShop(draft), /Stock/);
+  }
+  setQuantity(source, "bag", 0);
+  validateShop(draft);
+  assert.equal(offer(items[0], draft).inStock, 0);
+  setSource(draft, packId, false);
+  setSource(draft, packId, true);
+  assert.equal(offer(items[0], draft).inStock, 0);
+  setQuantity(source, "bag", undefined);
+  assert.equal(source.quantities, undefined);
+  await saveShop(game, "npc", draft, JSON.stringify(shop));
+  game.settings.set = async () => assert.fail("unlimited stock should not be written");
+  await run(buy(2));
+  await run(sell(1));
+  assert.match(detail(offer(items[0], draft), "buy"), /Unlimited stock/);
+});
+
+test("a purchase removes units, a sale replenishes the matching stock, and zero prevents only purchases", async () => {
+  const { run, actor, remaining, buy, sell, offers, current, items } = await limited({ bag: 2, lot: 7 });
+  const stale = buy();
+  const before = items[0].toObject();
+  const forged = { ...buy(2), stockAfter: 500, inStock: 9999 };
+  await run(forged);
+  assert.equal(remaining("bag"), 0);
+  assert.equal(remaining("lot"), 7);
+  assert.deepEqual(items[0].toObject(), before);
+  assert.throws(() => buy(), /Sold out/);
+  await assert.rejects(run(stale), /Sold out/);
+  assert.equal(copper(actor.system.coins), 142);
+  assert.match(list(offers(), "buy", current()), /Sold out/);
+  assert.doesNotMatch(detail(offers()[0], "buy"), /name="lots"/);
+  assert.match(detail(resale(actor.items.contents, offers())[0], "sell"), /name="lots"/);
+  await run(sell(1));
+  assert.equal(remaining("bag"), 1);
+  await run(sell(1));
+  assert.equal(remaining("bag"), 2);
+  assert.equal(actor.items.size, 0);
+  assert.equal(copper(actor.system.coins), 242);
+});
+
+test("lot trades debit and return every unit and leave partial lots unavailable", async () => {
+  const { run, remaining, buy, sell, offers, actor } = await limited({ lot: 7 });
+  assert.match(detail(offers()[1], "buy"), /max="2"/);
+  assert.throws(() => buy(3, "lot"), /Only 7/);
+  await run(buy(2, "lot"));
+  assert.equal(remaining("lot"), 1);
+  assert.equal(actor.items.contents[0].system.quantity, 6);
+  assert.match(detail(offers()[1], "buy"), /full lot requires 3/);
+  await run(sell(1));
+  assert.equal(remaining("lot"), 4);
+  assert.equal(actor.items.contents[0].system.quantity, 3);
+  assert.match(detail(offers()[1], "buy"), /max="1"/);
+});
+
+test("the last unit can only be purchased once, and a stale GM edit cannot restore it", async () => {
+  const { game, actor, current, remaining, run, buy } = await limited({ bag: 1 });
+  const other = { ...actor, id: "other", items: collection([]), system: structuredClone(actor.system),
+    testUserPermission: who => who.id === "second" };
+  game.actors.set(other.id, other);
+  game.users.set("second", { id: "second", active: true });
+  const stale = structuredClone(current());
+  const first = buy();
+  const second = { ...first, actorId: other.id };
+  const results = await Promise.allSettled([
+    run(first), checkout(game, "second", second, {}, Date.now() + 25000),
+    saveShop(game, "npc", { ...stale, margin: 20 }, JSON.stringify(stale)),
+  ]);
+  assert.deepEqual(results.map(r => r.status), ["fulfilled", "rejected", "rejected"]);
+  assert.match(results[1].reason.message, /Sold out/);
+  assert.match(results[2].reason.message, /changed/);
+  assert.equal(remaining("bag"), 0);
+  assert.equal(actor.items.size, 1);
+  assert.equal(other.items.size, 0);
+  assert.equal(copper(other.system.coins), 342);
+});
+
+test("matching IDs in two compendiums and two vendor shops keep separate counts on both sides", async () => {
+  const { game, shop, rows, run, actor, copy } = await twoPacks();
+  const current = () => game.settings.get(MODULE, "shops");
+  setQuantity(shop.sources[0], "bag", 5);
+  setQuantity(shop.sources[1], "bag", 1);
+  game.actors.set("other", { type: "NPC", id: "other", name: "Other vendor" });
+  await saveShop(game, "other", structuredClone(shop), undefined);
+  const request = tradeRequest("npc", actor, visible(await rows(), "bag", "", secondId)[0], "buy", 1);
+  await run(request);
+  assert.equal(current().npc.sources[1].quantities.bag, 0);
+  assert.equal(current().npc.sources[0].quantities.bag, 5);
+  assert.equal(current().other.sources[1].quantities.bag, 1);
+  const offerRows = stock([copy], current().other);
+  const sell = tradeRequest("other", actor, resale(actor.items.contents, offerRows)[0], "sell", 1);
+  await run(sell);
+  assert.equal(current().other.sources[1].quantities.bag, 2);
+  assert.equal(current().other.sources[0].quantities.bag, 5);
+  assert.equal(current().npc.sources[1].quantities.bag, 0);
+});
+
+test("Foundry 13 restores stock on rejected inventory, balance and stock updates", async () => {
+  for (const reject of ["create", "payment", "reservation"]) {
+    const { run, buy, remaining, actor, game } = await limited({ bag: 1 });
+    if (reject === "create") actor.createEmbeddedDocuments = async () => [];
+    if (reject === "payment") actor.update = async () => {};
+    if (reject === "reservation") game.settings.set = async () => {};
+    await assert.rejects(run(buy()), /unchanged/);
+    assert.equal(remaining("bag"), 1);
+    assert.equal(copper(actor.system.coins), 342);
+    assert.equal(actor.items.size, 0);
+  }
+  const { run, buy, sell, remaining, actor } = await limited({ bag: 1 });
+  await run(buy());
+  actor.deleteEmbeddedDocuments = async () => [];
+  await assert.rejects(run(sell(1)), /unchanged/);
+  assert.equal(remaining("bag"), 0);
+  assert.equal(copper(actor.system.coins), 242);
+  assert.equal(actor.items.size, 1);
+});
+
+test("Foundry 14 batches the exact world Setting with the actor and item, including restocks", async () => {
+  const { run, buy, sell, remaining, actor, runtime, game } = await limited({ bag: 3 });
+  const read = game.settings.get;
+  game.settings.get = (module, key, options) => options?.document && key === "shops"
+    ? { _id: "shopSetting" } : read(module, key);
+  const counts = [];
+  runtime.modifyBatch = async ([wallet, item, setting]) => {
+    assert.equal(setting.documentName, "Setting");
+    assert.equal(setting.action, "update");
+    assert.equal(setting.updates[0]._id, "shopSetting");
+    const registry = JSON.parse(setting.updates[0].value);
+    counts.push(registry.npc.sources[0].quantities.bag);
+    await actor.update(wallet.updates[0]);
+    await actor[item.action + "EmbeddedDocuments"]("Item", item.data ?? item.ids ?? item.updates);
+    await game.settings.set(MODULE, "shops", registry);
+  };
+  await run(buy(2));
+  await run(sell(1));
+  assert.deepEqual(counts, [1, 2]);
+  runtime.modifyBatch = async () => { throw new Error("cancelled"); };
+  await assert.rejects(run(buy()), /cancelled/);
+  assert.equal(remaining("bag"), 2);
+  assert.equal(copper(actor.system.coins), 192);
+  assert.equal(actor.items.size, 1);
 });
 
 test("coin math, markup, discount, whole lots and configurable buyback are deterministic", () => {

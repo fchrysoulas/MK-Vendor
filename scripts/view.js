@@ -89,8 +89,8 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
       <section class="mv-list" aria-label="Gear"></section>
       ${manage ? "" : '<aside class="mv-detail"></aside>'}
     </div>
-    ${manage ? `<footer><small>Select a compendium to filter its gear. Uncheck an item to exclude it from buying and selling.
-      Base prices are in ${html(unit)}.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
+    ${manage ? `<footer><small>Stock counts individual items. Leave blank for unlimited (∞) or enter 0 for sold out.
+      Uncheck an item to exclude it from buying and selling.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
 }
 
 export function visible(rows, search, type, pack) {
@@ -111,7 +111,7 @@ export function list(rows, mode, draft, selected, rules = {}, unit = "cp", label
   if (manage && !activeSources(draft).length) return '<div class="mv-empty">Add an Item compendium to stock this vendor.</div>';
   if (!rows.length) return `<div class="mv-empty">${icon("box-open")}
     <p>${mode === "sell" ? "No matching gear to sell. Check your filters, unequip the item and carry a complete lot." : "No matching gear."}</p></div>`;
-  const head = manage ? `<div class="mv-line mv-labels"><span>Trade</span><span>Gear</span><span>Base (${html(unit)})</span><span>Buy / Sell</span></div>` : "";
+  const head = manage ? `<div class="mv-line mv-labels"><span>Trade</span><span>Gear</span><span>Stock</span><span>Base (${html(unit)})</span><span>Buy / Sell</span></div>` : "";
   const sources = new Map(activeSources(draft).map(s => [s.pack, { ...s, excluded: new Set(s.excluded) }]));
   return head + rows.map(row => {
     const item = row.item;
@@ -124,11 +124,15 @@ export function list(rows, mode, draft, selected, rules = {}, unit = "cp", label
       const included = !source.excluded.has(item.id);
       return `<div class="mv-line" data-id="${html(item.uuid)}">
         <input type="checkbox" aria-label="Trade ${html(item.name)}${origin}" name="included" ${included ? "checked" : ""}>${label}
+        <input type="number" min="0" step="1" name="stock" aria-label="Stock for ${html(item.name)}${origin}"
+          title="Units in stock. Leave blank for unlimited." placeholder="∞" value="${source.quantities?.[item.id] ?? ""}">
         <input type="number" min="1" step="1" name="price" aria-label="Base price for ${html(item.name)}${origin}"
           placeholder="${itemPrice(item, rules) || "Ask GM"}" value="${source.prices[item.id] ?? ""}">
         <span class="mv-price">${pricePreview(item, draft, rules, unit)}</span></div>`;
     }
-    return button("select", `${label}<span class="mv-price">${format(row[mode], unit)}</span>`,
+    const remaining = mode === "buy" && row.inStock !== undefined
+      ? `<small class="mv-stock">${row.inStock ? row.inStock + " left" : "Sold out"}</small>` : "";
+    return button("select", `${label}<span class="mv-price">${format(row[mode], unit)}${remaining}</span>`,
       `data-id="${html(rowId(row))}" aria-pressed="${rowId(row) === selected}"`);
   }).join("");
 }
@@ -136,9 +140,17 @@ export function list(rows, mode, draft, selected, rules = {}, unit = "cp", label
 export function detail(row, mode, unit) {
   if (!row) return '<div class="mv-empty">Select gear to review a trade.</div>';
   const item = row.owned ?? row.item;
-  const max = row.stackable ? Math.min(row.available ?? MAX_LOTS, MAX_LOTS) : 1;
-  return `<div class="mv-art">${image(item)}</div>
-    <h2>${html(name(row))}</h2><small>${html(item.type)} · ${lotLabel(row)} · ${format(row[mode], unit)}</small>
+  const limited = mode === "buy" && row.inStock !== undefined;
+  const available = limited ? Math.floor(row.inStock / row.lot) : row.available;
+  const max = row.stackable ? Math.min(available ?? MAX_LOTS, MAX_LOTS) : 1;
+  const header = `<div class="mv-art">${image(item)}</div>
+    <h2>${html(name(row))}</h2><small>${html(item.type)} · ${lotLabel(row)} · ${format(row[mode], unit)}</small>`;
+  if (limited && !available) {
+    const reason = row.inStock ? `${row.inStock} left. A full lot requires ${row.lot}.` : "Sold out";
+    return `${header}<p class="mv-warning">${reason}</p>`;
+  }
+  const supply = mode === "buy" ? `<small>${limited ? row.inStock + " in stock" : "Unlimited stock"}</small>` : "";
+  return `${header}${supply}
     <div class="mv-qty">${button("minus", "−", 'aria-label="Decrease quantity"')}
       <input type="number" name="lots" aria-label="Number of lots" min="1" max="${max}" value="1" step="1">
       ${button("plus", "+", 'aria-label="Increase quantity"')}</div>

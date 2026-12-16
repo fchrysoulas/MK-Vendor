@@ -96,14 +96,15 @@
 .mk-vendor .mv .mv-check { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; color: var(--mv-ink); }
 .mk-vendor .mv-tools input[type="search"] { flex: 1 1 160px; }
 .mk-vendor .mv-tools select { width: 125px; flex: 0 0 125px; }
+.mk-vendor .mv-tools select[name="source"] { flex: 0 1 185px; }
 .mk-vendor .mv-tools button, .mk-vendor .mv footer button { flex-shrink: 0; }
 .mk-vendor .mv input[type="checkbox"] { appearance: auto; accent-color: var(--mv-gold); width: 16px; height: 16px; }
 .mk-vendor .mv input[type="checkbox"]::before, .mk-vendor .mv input[type="checkbox"]::after { content: none; }
 .mk-vendor .mv small { display: block; color: var(--mv-muted); font: 13px/1.4 "Signika", system-ui, sans-serif; }
 .mk-vendor [data-count] { white-space: nowrap; }
 .mk-vendor .mv-body { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr) 36%; gap: 14px; min-height: 0; }
-.mk-vendor .mv-body.mv-manage { grid-template-columns: 1fr; }
-.mk-vendor .mv-list, .mk-vendor .mv-detail {
+.mk-vendor .mv-body.mv-manage { grid-template-columns: 26% minmax(0, 1fr); gap: 10px; }
+.mk-vendor .mv-list, .mk-vendor .mv-detail, .mk-vendor .mv-sources {
   overflow: auto;
   background: var(--mv-well);
   border: 1px solid var(--mv-edge);
@@ -111,6 +112,24 @@
   scrollbar-color: #6b7779 transparent;
   scrollbar-width: thin;
 }
+.mk-vendor .mv-sources { padding: 5px; }
+.mk-vendor .mv-pack { display: flex; align-items: center; margin-top: 4px; }
+.mk-vendor .mv-sources button {
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+  background: transparent;
+  border-color: transparent;
+  padding: 7px;
+  height: auto;
+  min-height: 36px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.mk-vendor .mv-sources > button { width: 100%; }
+.mk-vendor .mv-sources button[aria-pressed="true"] { background: var(--mv-active); color: var(--mv-gold); }
+.mk-vendor .mv-sources button[data-do="remove"] { flex: 0 0 26px; justify-content: center; color: var(--mv-muted); }
+.mk-vendor .mv-sources button[data-do="remove"]:hover { color: #ffc396; }
 .mk-vendor .mv-list button, .mk-vendor .mv-line {
   height: auto;
   width: 100%;
@@ -128,7 +147,7 @@
 .mk-vendor .mv-item { min-width: 0; overflow-wrap: anywhere; }
 .mk-vendor .mv-item img { width: 36px; height: 36px; flex-shrink: 0; border-color: #4a5353; }
 .mk-vendor .mv-price { color: var(--mv-gold); white-space: nowrap; text-align: right; }
-.mk-vendor .mv-line { display: grid; grid-template-columns: 42px minmax(0, 1fr) 110px 120px; align-items: center; gap: 10px; }
+.mk-vendor .mv-line { display: grid; grid-template-columns: 34px minmax(0, 1fr) 86px minmax(86px, auto); align-items: center; gap: 8px; }
 .mk-vendor .mv-line:has(:not(:checked)[type="checkbox"]) .mv-item { opacity: .5; }
 .mk-vendor .mv-line input[type="checkbox"] { margin: auto; }
 .mk-vendor .mv-labels { position: sticky; top: 0; z-index: 1; min-height: 30px; background: #243031; font-size: 13px; }

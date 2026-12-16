@@ -1,4 +1,4 @@
-import { gear, quote, resale, stock, validateShop } from "./model.js";
+import { activeSources, gear, itemPack, itemSource, normalizeShop, quote, resale, sourcePack, stock, validateShop } from "./model.js";
 import { MODULE, canTrade, isNPC, money, preparePurchase, purse, stack, systemRules } from "./system.js";
 
 export function shops(game) {
@@ -10,16 +10,42 @@ export async function saveShop(game, vendorId, draft, previous) {
   if (!game.user.isGM || !isNPC(game.actors.get(vendorId), systemRules(game))) throw new Error("Choose a world NPC as GM.");
   if (JSON.stringify(current[vendorId]) !== previous) throw new Error("Vendor settings changed. Reopen this shop.");
   validateShop(draft);
-  if (draft.open) gearPack(game, draft, game.user);
-  await game.settings.set(MODULE, "shops", { ...current, [vendorId]: draft });
+  if (draft.open) {
+    for (const { pack } of activeSources(draft)) {
+      if (!gearPack(game, pack, game.user)) throw new Error("Remove unavailable compendiums before opening the shop.");
+    }
+  }
+  await game.settings.set(MODULE, "shops", { ...current, [vendorId]: normalizeShop(draft) });
 }
 
-export function gearPack(game, shop, user) {
-  const pack = game.packs.get(shop.pack);
-  if (pack?.documentName !== "Item" || !pack.testUserPermission(user, "OBSERVER")) {
-    throw new Error("The GM must select a gear compendium and give players Observer access to it.");
-  }
-  return pack;
+function gearPack(game, id, user) {
+  const pack = game.packs.get(id);
+  return pack?.documentName === "Item" && pack.testUserPermission(user, "OBSERVER") ? pack : null;
+}
+
+// Each pack is optional at read time. A player can keep trading from the
+// packs they can see even when another pack is private or unavailable.
+export async function catalogue(game, shop, user, rules, onlyPack) {
+  const sources = activeSources(shop);
+  const results = await Promise.all(sources.map(async ({ pack: id }) => {
+    if (onlyPack !== undefined && id !== onlyPack) return null;
+    const pack = gearPack(game, id, user);
+    if (!pack) return null;
+    try {
+      const items = (await pack.getDocuments()).filter(item => itemPack(item) === id);
+      if (gearPack(game, id, user) !== pack) return null;
+      return { id, pack, items };
+    } catch (error) {
+      if (game.user.isGM) console.warn("MK Vendor | Could not load compendium", id, error);
+      return null;
+    }
+  }));
+  const loaded = results.filter(Boolean);
+  return {
+    packs: new Map(loaded.map(entry => [entry.id, entry.pack])),
+    items: gear(loaded.flatMap(entry => entry.items), rules),
+    complete: loaded.length === sources.length,
+  };
 }
 
 function purchase(item, quantity, id, rules) {
@@ -106,20 +132,26 @@ function participants(game, userId, request) {
       || !isNPC(vendor, rules) || !shop?.open || !canTrade(actor, user, rules, registry)) {
     throw new Error("Choose an open shop and a character you own.");
   }
-  return { pack: gearPack(game, shop, user), actor, vendor, shop, rules };
+  return { user, actor, vendor, shop, rules };
 }
 
 // Only the elected GM calls this. Rebuild the offer from live documents inside the
 // queue. The player's quote is a stale-price check, never the source of a payout.
 export async function checkout(game, userId, request, runtime, deadline) {
   const selected = participants(game, userId, request);
-  const items = await selected.pack.getDocuments();
-  const { pack, actor, vendor, shop, rules } = participants(game, userId, request);
-  if (pack !== selected.pack || Date.now() > deadline) {
+  const buying = request.side === "buy";
+  // Only legacy resales without a source need a full cross-pack name check.
+  const source = buying ? request.source : itemSource(selected.actor.items.get(request.itemId));
+  const target = sourcePack(source);
+  const ids = activeSources(selected.shop).map(s => s.pack);
+  if ((buying || source) && !ids.includes(target)) throw new Error("This compendium is no longer available.");
+  const data = await catalogue(game, selected.shop, selected.user, selected.rules, target);
+  const { user, actor, vendor, shop, rules } = participants(game, userId, request);
+  if (JSON.stringify(ids) !== JSON.stringify(activeSources(shop).map(s => s.pack))
+      || [...data.packs].some(([id, pack]) => gearPack(game, id, user) !== pack) || Date.now() > deadline) {
     throw new Error("Shop changed or request expired. Refresh the shop.");
   }
-  const offers = stock(gear(items, rules), shop, rules);
-  const buying = request.side === "buy";
+  const offers = stock(data.items, shop, rules, data.complete);
   const row = buying ? offers.find(entry => entry.item.uuid === request.source)
     : resale(actor.items.contents, offers).find(entry => entry.owned.id === request.itemId);
   if (!row || row.item.uuid !== request.source || row.count !== request.ownedQuantity) {

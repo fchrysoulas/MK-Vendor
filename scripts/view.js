@@ -1,5 +1,5 @@
 import { itemPrice, money, purse } from "./system.js";
-import { MAX_LOTS, offer, quote } from "./model.js";
+import { MAX_LOTS, activeSources, itemPack, offer, quote } from "./model.js";
 import { escapeHTML as html } from "./requests.js";
 
 const format = (amount, unit) => html(money(amount, unit));
@@ -10,9 +10,45 @@ const button = (action, text, extra = "") => `<button type="button" data-do="${a
 const image = doc => `<img alt="" src="${html(doc.img || "icons/svg/item-bag.svg")}">`;
 const name = row => row.owned?.name ?? row.item.name;
 const lotLabel = row => row.lot > 1 ? `Lot of ${row.lot}` : "Each";
-export const rowId = row => row.owned?.id ?? row.item.id;
+export const rowId = row => row.owned?.id ?? row.item.uuid;
 
-export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, loadError, account = purse(actor) }) {
+export function sourceLabels(loaded) {
+  const titles = new Map();
+  for (const pack of loaded.values()) titles.set(pack.title, (titles.get(pack.title) ?? 0) + 1);
+  return new Map([...loaded].map(([id, pack]) => [id, !pack.title ? id
+    : titles.get(pack.title) > 1 ? pack.title + " · " + id : pack.title]));
+}
+
+export function addOptions(packs, draft) {
+  const selected = new Set(activeSources(draft).map(s => s.pack));
+  const available = packs.filter(p => !selected.has(p.collection));
+  return option("", available.length ? "+ Add compendium…" : "No more compendiums", "")
+    + available.map(p => option(p.collection, p.title + " · " + p.collection)).join("");
+}
+
+export function sourcePanel(draft, items, labels, selected) {
+  const sources = activeSources(draft);
+  const counts = new Map(sources.map(s => [s.pack, { total: 0, included: 0, excluded: new Set(s.excluded) }]));
+  for (const item of items) {
+    const count = counts.get(itemPack(item));
+    if (!count) continue;
+    count.total++;
+    if (!count.excluded.has(item.id)) count.included++;
+  }
+  const all = button("filter", `${icon("layer-group")} All items`, `data-id="" aria-pressed="${!selected}"`);
+  return all + sources.map(({ pack }) => {
+    const { total, included } = counts.get(pack);
+    const label = html(labels.get(pack) ?? pack);
+    const status = labels.has(pack) ? `${included} of ${total} included` : "Unavailable";
+    return `<div class="mv-pack">
+      ${button("filter", `<span>${label}<small>${status}</small></span>`,
+        `data-id="${html(pack)}" title="${html(pack)}" aria-pressed="${selected === pack}"`)}
+      ${button("remove", icon("xmark"), `data-id="${html(pack)}" title="Remove ${label}" aria-label="Remove ${label}"`)}
+    </div>`;
+  }).join("");
+}
+
+export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, labels = new Map(), loadError, account = purse(actor) }) {
   const manage = mode === "manage";
   const add = gm ? button("new", `${icon("plus")} New NPC`) : "";
   if (!vendor) return `<div class="mv-empty">${icon("store")}<h2>Vendor stalls</h2>
@@ -34,8 +70,7 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
     <span>${manage ? "Shop settings" : draft.open ? `Buys back at ${draft.buyback}%` : "Closed"}</span>
     ${button("refresh", icon("rotate-right"), 'title="Refresh shop" aria-label="Refresh shop"')}</nav>
     ${manage ? `<div class="mv-settings">
-      <label>Item compendium<select name="pack">${packs.some(p => p.collection === draft.pack) ? "" : option(draft.pack, "Select a pack", draft.pack)}
-        ${packs.map(p => option(p.collection, `${p.title} · ${p.collection}`, draft.pack)).join("")}</select></label>
+      <label>Item compendiums<select name="pack">${addOptions(packs, draft)}</select></label>
       <label>Adjustment %<input name="margin" type="number" step="1" min="-99" max="10000" value="${draft.margin}"></label>
       <label>Buyback %<input name="buyback" type="number" step="1" min="0" max="100" value="${draft.buyback}"></label>
       <label class="mv-check"><input name="open" type="checkbox" ${draft.open ? "checked" : ""}> Open to players</label>
@@ -43,21 +78,25 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
     ${loadError ? `<p class="mv-warning">${html(loadError)}</p>` : ""}
     <div class="mv-tools">
       <input type="search" name="search" aria-label="Search gear" placeholder="Search gear…" autocomplete="off">
+      ${!manage && labels.size > 1 ? `<select name="source" aria-label="Compendium">
+        <option value="">All compendiums</option>${[...labels].map(([id, title]) => option(id, title)).join("")}</select>` : ""}
       <select name="category" aria-label="Gear type"><option value="">All types</option>${types.map(t => option(t, t)).join("")}</select>
       ${manage ? button("include", "Include shown") + button("exclude", "Exclude shown") : ""}
       <small data-count></small>
     </div>
     <div class="mv-body ${manage ? "mv-manage" : ""}">
+      ${manage ? '<aside class="mv-sources" aria-label="Selected compendiums"></aside>' : ""}
       <section class="mv-list" aria-label="Gear"></section>
       ${manage ? "" : '<aside class="mv-detail"></aside>'}
     </div>
-    ${manage ? `<footer><small>Check the gear this NPC trades. Base prices in ${html(unit)} apply before the adjustment.
-      Open shops share the NPC’s name and portrait. Players can double-click the token.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
+    ${manage ? `<footer><small>Select a compendium to filter its gear. Uncheck an item to exclude it from buying and selling.
+      Base prices are in ${html(unit)}.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
 }
 
-export function visible(rows, search, type) {
+export function visible(rows, search, type, pack) {
   const query = search.trim().toLowerCase();
-  return rows.filter(row => (!type || type === row.item.type) && name(row).toLowerCase().includes(query));
+  return rows.filter(row => (!pack || itemPack(row.item) === pack)
+    && (!type || type === row.item.type) && name(row).toLowerCase().includes(query));
 }
 
 export function pricePreview(item, draft, rules, unit) {
@@ -67,21 +106,26 @@ export function pricePreview(item, draft, rules, unit) {
   } catch { return "Check price"; }
 }
 
-export function list(rows, mode, draft, selected, rules = {}, unit = "cp") {
+export function list(rows, mode, draft, selected, rules = {}, unit = "cp", labels = new Map()) {
   const manage = mode === "manage";
+  if (manage && !activeSources(draft).length) return '<div class="mv-empty">Add an Item compendium to stock this vendor.</div>';
   if (!rows.length) return `<div class="mv-empty">${icon("box-open")}
     <p>${mode === "sell" ? "No matching gear to sell. Check your filters, unequip the item and carry a complete lot." : "No matching gear."}</p></div>`;
   const head = manage ? `<div class="mv-line mv-labels"><span>Trade</span><span>Gear</span><span>Base (${html(unit)})</span><span>Buy / Sell</span></div>` : "";
+  const sources = new Map(activeSources(draft).map(s => [s.pack, { ...s, excluded: new Set(s.excluded) }]));
   return head + rows.map(row => {
     const item = row.item;
+    const pack = itemPack(item);
+    const origin = labels.size > 1 ? " · " + html(labels.get(pack)) : "";
     const label = `<span class="mv-item">${image(row.owned ?? item)}<span>${html(name(row))}
-      <small>${html(item.type)} · ${lotLabel(row)}${row.owned ? ` · ${row.count} owned` : ""}</small></span></span>`;
+      <small>${html(item.type)} · ${lotLabel(row)}${row.owned ? ` · ${row.count} owned` : ""}${origin}</small></span></span>`;
     if (manage) {
-      const included = !draft.excluded.includes(item.id);
-      return `<div class="mv-line" data-id="${html(item.id)}">
-        <input type="checkbox" aria-label="Trade ${html(item.name)}" name="included" ${included ? "checked" : ""}>${label}
-        <input type="number" min="1" step="1" name="price" aria-label="Base price for ${html(item.name)}"
-          placeholder="${itemPrice(item, rules) || "Ask GM"}" value="${draft.prices[item.id] ?? ""}">
+      const source = sources.get(pack);
+      const included = !source.excluded.has(item.id);
+      return `<div class="mv-line" data-id="${html(item.uuid)}">
+        <input type="checkbox" aria-label="Trade ${html(item.name)}${origin}" name="included" ${included ? "checked" : ""}>${label}
+        <input type="number" min="1" step="1" name="price" aria-label="Base price for ${html(item.name)}${origin}"
+          placeholder="${itemPrice(item, rules) || "Ask GM"}" value="${source.prices[item.id] ?? ""}">
         <span class="mv-price">${pricePreview(item, draft, rules, unit)}</span></div>`;
     }
     return button("select", `${label}<span class="mv-price">${format(row[mode], unit)}</span>`,

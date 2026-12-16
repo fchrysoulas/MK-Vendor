@@ -6,13 +6,13 @@ import { test } from "node:test";
 
 import { buildVendor } from "../tools/build.mjs";
 import {
-  defaultShop, gear, offer, quote, resale, stock, validateShop,
+  activeSources, defaultShop, gear, normalizeShop, offer, quote, resale, setIncluded, setSource, stock, validateShop,
 } from "../scripts/model.js";
 import { MODULE, change, copper, money, purse, setPurse, systemRules, vendorTypes } from "../scripts/system.js";
 import { bindDirectory, bindToken, registerInteractions } from "../scripts/interaction.js";
-import { checkout, saveShop, tradeRequest } from "../scripts/trade.js";
+import { catalogue, checkout, saveShop, tradeRequest } from "../scripts/trade.js";
 import { createRequests } from "../scripts/requests.js";
-import { frame, list, totals, visible } from "../scripts/view.js";
+import { frame, list, rowId, sourceLabels, sourcePanel, totals, visible } from "../scripts/view.js";
 
 const packId = "supplies.gear";
 const collection = entries => {
@@ -63,7 +63,8 @@ function fixture() {
     getDocuments: async () => items,
   };
   const packs = collection([pack]);
-  const shop = { ...defaultShop(packs), open: true };
+  // Exercise the version 1.0 single-pack save format on existing worlds.
+  const shop = { open: true, pack: packId, excluded: [], prices: {}, margin: 0, buyback: 50 };
   let saved = { npc: shop };
   const settings = {};
   const game = {
@@ -87,8 +88,8 @@ function fixture() {
 test("automatic stock follows the selected pack, and exclusions and custom prices stay local to each NPC", async () => {
   const { shop, items, game, offers } = fixture();
   const entry = { documentName: "Item" };
-  assert.equal(defaultShop(new Map([["world.gear", entry], [packId, entry]]), game.system.id).pack, packId);
-  assert.equal(defaultShop(new Map([["shadowdark.gear", entry]]), game.system.id).pack, "shadowdark.gear");
+  assert.equal(defaultShop(new Map([["world.gear", entry], [packId, entry]]), game.system.id).sources[0].pack, packId);
+  assert.equal(defaultShop(new Map([["shadowdark.gear", entry]]), game.system.id).sources[0].pack, "shadowdark.gear");
   assert.equal(shop.buyback, 50);
   const edited = { ...shop, excluded: ["lot"], prices: { blank: 30 }, margin: -20 };
   const previous = JSON.stringify(shop);
@@ -100,6 +101,145 @@ test("automatic stock follows the selected pack, and exclusions and custom price
   await assert.rejects(saveShop(game, "npc", shop, previous), /changed/);
   game.user = game.users.get("player");
   await assert.rejects(saveShop(game, "npc", shop, previous), /GM/);
+});
+
+const secondId = "world.outfitters";
+
+async function twoPacks() {
+  const f = fixture();
+  const { shop, game, pack } = f;
+  const copy = { ...item("bag"), pack: secondId, uuid: "Compendium.world.outfitters.Item.bag" };
+  const extra = [copy];
+  const second = { ...pack, collection: secondId, id: secondId, getDocuments: async () => extra };
+  game.packs.set(secondId, second);
+  shop.excluded = ["lot"];
+  shop.prices = { bag: 110 };
+  const draft = normalizeShop(structuredClone(shop));
+  setSource(draft, secondId, true);
+  draft.sources[1].prices.bag = 40;
+  await saveShop(game, "npc", draft, JSON.stringify(shop));
+  const saved = game.settings.get(MODULE, "shops").npc;
+  const load = () => catalogue(game, saved, f.user, systemRules(game));
+  const rows = async () => {
+    const data = await load();
+    return stock(data.items, saved, systemRules(game), data.complete);
+  };
+  return { ...f, original: shop, shop: saved, load, rows, extra, second, copy };
+}
+
+test("legacy vendors gain independent sources and keep the original exclusions and prices", async () => {
+  const { original, shop, items, rows, extra, copy } = await twoPacks();
+  assert.equal(original.sources, undefined);
+  assert.equal(shop.pack, undefined);
+  assert.equal(shop.sources.length, 2);
+  assert.deepEqual(shop.sources[0], { pack: packId, excluded: ["lot"], prices: { bag: 110 } });
+  assert.deepEqual(shop.sources[1], { pack: secondId, excluded: [], prices: { bag: 40 } });
+  const bags = visible(await rows(), "bag", "");
+  assert.deepEqual(new Set(bags.map(rowId)), new Set([items[0].uuid, copy.uuid]));
+  assert.equal(visible(bags, "", "", packId)[0].buy, 110);
+  assert.equal(visible(bags, "", "", secondId)[0].buy, 40);
+  extra.push({ ...item("lot"), pack: secondId, uuid: "Compendium.world.outfitters.Item.lot" });
+  assert.equal(visible(await rows(), "lot", "").length, 1);
+  setIncluded(shop, [copy], false);
+  assert.deepEqual(visible(await rows(), "bag", "").map(rowId), [items[0].uuid]);
+  assert.equal(resale([{ ...items[0], flags: {} }], await rows()).length, 0);
+  setIncluded(shop, [items[0], copy], false);
+  assert.deepEqual(visible(await rows(), "bag", ""), []);
+  setIncluded(shop, [copy], true);
+  assert.deepEqual(visible(await rows(), "bag", "").map(rowId), [copy.uuid]);
+  assert.deepEqual(original.excluded, ["lot"]);
+});
+
+test("two NPCs selling from the same packs keep independent exclusions and prices", async () => {
+  const { shop, game, copy, load, rows } = await twoPacks();
+  game.actors.set("other", { type: "NPC", id: "other", name: "Other vendor" });
+  const other = structuredClone(shop);
+  setIncluded(other, [copy], false);
+  other.sources[0].prices.bag = 77;
+  await saveShop(game, "other", other, undefined);
+  const saved = game.settings.get(MODULE, "shops");
+  const { items } = await load();
+  assert.deepEqual(visible(stock(items, saved.other), "bag", "").map(row => row.buy), [77]);
+  assert.deepEqual(visible(await rows(), "bag", "").map(row => row.buy).sort((a, b) => a - b), [40, 110]);
+  assert.deepEqual(saved.npc, shop);
+});
+
+test("checkout and buyback follow the exact source even with duplicate item IDs and names", async () => {
+  const { rows, actor, run, shop, items, copy } = await twoPacks();
+  const buy = id => rows().then(offers => tradeRequest("npc", actor, visible(offers, "bag", "", id)[0], "buy", 1));
+  const first = await buy(packId);
+  const second = await buy(secondId);
+  await assert.rejects(run({ ...second, source: first.source }), /price/);
+  await run(second);
+  await run(first);
+  assert.equal(copper(actor.system.coins), 192);
+  assert.deepEqual(actor.items.contents.map(i => i.flags[MODULE].source), [copy.uuid, items[0].uuid]);
+  const sell = tradeRequest("npc", actor, resale(actor.items.contents, await rows())[0], "sell", 1);
+  setIncluded(shop, [copy], false);
+  await assert.rejects(run(sell), /changed/);
+  await assert.rejects(run(second), /changed/);
+  assert.deepEqual(resale(actor.items.contents, await rows()).map(row => row.item.uuid), [items[0].uuid]);
+  setIncluded(shop, [copy], true);
+  await run(sell);
+  assert.equal(copper(actor.system.coins), 212);
+  assert.equal(actor.items.size, 1);
+  setSource(shop, secondId, false);
+  await assert.rejects(run(second), /compendium/);
+});
+
+test("removed packs retain settings, duplicate sources are rejected and open shops need stock", async () => {
+  const { shop, rows, copy } = await twoPacks();
+  setIncluded(shop, [copy], false);
+  setSource(shop, secondId, false);
+  assert.deepEqual(activeSources(shop).map(s => s.pack), [packId]);
+  setSource(shop, secondId, true);
+  setSource(shop, secondId, true);
+  assert.equal(shop.sources.length, 2);
+  assert.deepEqual(shop.sources[1], { pack: secondId, excluded: ["bag"], prices: { bag: 40 } });
+  assert.equal(visible(await rows(), "", "", secondId).length, 0);
+  assert.throws(() => validateShop({ ...shop, sources: [...shop.sources, shop.sources[0]] }), /compendiums/);
+  assert.throws(() => validateShop({ ...shop, sources: [] }), /at least one/);
+  assert.doesNotThrow(() => validateShop({ ...shop, open: false, sources: [] }));
+});
+
+test("missing and private packs allow exact trades elsewhere and cannot authorize ambiguous legacy sales", async () => {
+  const { rows, actor, run, pack, second, game, items } = await twoPacks();
+  const disallowed = tradeRequest("npc", actor, visible(await rows(), "bag", "", secondId)[0], "buy", 1);
+  let reads = 0;
+  second.testUserPermission = who => who.isGM;
+  second.getDocuments = async () => { reads++; return []; };
+  await assert.rejects(run(disallowed), /changed/);
+  assert.equal(reads, 0);
+  const other = await rows();
+  assert.equal(visible(other, "", "", secondId).length, 0);
+  assert.equal(resale([{ ...items[0], flags: {} }], other).length, 0);
+  const allowed = tradeRequest("npc", actor, visible(other, "bag", "", packId)[0], "buy", 1);
+  await run(allowed);
+  game.packs.delete(secondId);
+  await assert.rejects(run(disallowed));
+  await run(allowed);
+  assert.equal(copper(actor.system.coins), 122);
+  pack.getDocuments = async () => { pack.testUserPermission = () => false; return items; };
+  await assert.rejects(run(allowed));
+  assert.equal(copper(actor.system.coins), 122);
+});
+
+test("a removed source is rechecked while awaiting documents and repeated titles have distinct controls", async () => {
+  const { pack, second, shop, rows, load, actor, run, copy } = await twoPacks();
+  pack.title = second.title = "Stores & <gear>";
+  const data = await load();
+  const labels = sourceLabels(data.packs);
+  assert.notEqual(labels.get(packId), labels.get(secondId));
+  const panel = sourcePanel(shop, data.items, labels, secondId);
+  assert.match(panel, /Stores &amp; &lt;gear&gt;/);
+  assert.match(panel, /2 of 3 included/);
+  const markup = list((await rows()), "buy", shop, copy.uuid, {}, "cp", labels);
+  assert.match(markup, /data-id="Compendium.world.outfitters.Item.bag" aria-pressed="true"/);
+  assert.doesNotMatch(markup, /<gear>/);
+  const request = tradeRequest("npc", actor, visible(await rows(), "bag", "", secondId)[0], "buy", 1);
+  second.getDocuments = async () => { setSource(shop, secondId, false); return [copy]; };
+  await assert.rejects(run(request), /changed/);
+  assert.equal(actor.items.size, 0);
 });
 
 test("coin math, markup, discount, whole lots and configurable buyback are deterministic", () => {
@@ -421,7 +561,7 @@ test("a single native currency, nested quantity and custom compendium need no sy
   actor.type = "traveler";
   f.vendor.type = "trader";
   const packs = new Map([["core.actors", { documentName: "Actor" }], ["world.trade", f.pack]]);
-  assert.equal(defaultShop(packs).pack, "world.trade");
+  assert.equal(defaultShop(packs).sources[0].pack, "world.trade");
   await assert.rejects(run({ ...buy(), account: "system.other" }), /settings changed/);
   assert.match(await run(buy(4)), /100 credits/);
   assert.equal(actor.system.credits, 100);

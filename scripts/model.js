@@ -3,7 +3,48 @@ import { MODULE, isGear, itemPrice, money, preferredPack, stack } from "./system
 export const MAX_LOTS = 999;
 
 export function defaultShop(packs, system) {
-  return { open: false, pack: preferredPack(packs, system), margin: 0, buyback: 50, excluded: [], prices: {} };
+  return normalizeShop({ open: false, pack: preferredPack(packs, system), margin: 0, buyback: 50 });
+}
+
+// Version 1.0 stored a single pack on the vendor. Convert in memory and only
+// persist the new shape when the GM saves that vendor.
+export function normalizeShop(shop) {
+  if (shop.sources !== undefined) return shop;
+  const { pack, excluded = [], prices = {}, ...rest } = shop;
+  return { ...rest, sources: pack ? [{ pack, excluded, prices }] : [] };
+}
+
+export function activeSources(shop) {
+  return normalizeShop(shop).sources.filter(source => !source.disabled);
+}
+
+export function setSource(shop, pack, enabled) {
+  const source = shop.sources.find(entry => entry.pack === pack);
+  if (enabled) {
+    if (source) delete source.disabled;
+    else shop.sources.push({ pack, excluded: [], prices: {} });
+  } else if (source) {
+    if (source.excluded.length || Object.keys(source.prices).length) source.disabled = true;
+    else shop.sources.splice(shop.sources.indexOf(source), 1);
+  }
+}
+
+export function sourcePack(uuid) {
+  return typeof uuid === "string" ? uuid.match(/^Compendium\.(.+)\.Item\.[^.]+$/u)?.[1] : undefined;
+}
+
+export function itemPack(item) {
+  return item.pack ?? sourcePack(item.uuid);
+}
+
+export function setIncluded(shop, items, included) {
+  const grouped = new Map(activeSources(shop).map(source => [source.pack, new Set(source.excluded)]));
+  for (const item of items) {
+    const ids = grouped.get(itemPack(item));
+    if (included) ids.delete(item.id);
+    else ids.add(item.id);
+  }
+  for (const source of activeSources(shop)) source.excluded = [...grouped.get(source.pack)];
 }
 
 export function validateShop(shop) {
@@ -13,12 +54,23 @@ export function validateShop(shop) {
   if (!Number.isSafeInteger(shop.buyback) || shop.buyback < 0 || shop.buyback > 100) {
     throw new Error("Enter a whole buyback rate between 0% and 100%.");
   }
-  if (!Object.values(shop.prices).every(value => Number.isSafeInteger(value) && value > 0)) {
-    throw new Error("Enter positive whole prices or clear the fields to use compendium prices.");
+  const { sources } = normalizeShop(shop);
+  if (typeof shop.open !== "boolean" || !Array.isArray(sources)) throw new Error("Check this vendor’s settings.");
+  const seen = new Set();
+  for (const source of sources) {
+    if (!source || typeof source.pack !== "string" || !source.pack || seen.has(source.pack)
+      || !Array.isArray(source.excluded) || !source.prices || typeof source.prices !== "object"
+      || Array.isArray(source.prices)) throw new Error("Check this vendor’s compendiums.");
+    seen.add(source.pack);
+    if (!Object.values(source.prices).every(value => Number.isSafeInteger(value) && value > 0)) {
+      throw new Error("Enter positive whole prices or clear the fields to use compendium prices.");
+    }
+    if (!source.disabled) {
+      for (const value of Object.values(source.prices)) percent(percent(value, 100 + shop.margin), shop.buyback);
+    }
   }
-  for (const value of Object.values(shop.prices)) percent(percent(value, 100 + shop.margin), shop.buyback);
-  if (typeof shop.open !== "boolean" || !Array.isArray(shop.excluded) || !shop.pack) {
-    throw new Error("Check this vendor’s settings.");
+  if (shop.open && !activeSources(shop).length) {
+    throw new Error("Add at least one Item compendium before opening this vendor.");
   }
 }
 
@@ -31,11 +83,11 @@ function percent(amount, rate) {
 
 export function gear(documents, rules = {}) {
   return documents.filter(item => isGear(item, rules))
-    .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    .sort((a, b) => a.name.localeCompare(b.name) || a.uuid.localeCompare(b.uuid));
 }
 
-export function offer(item, shop, rules = {}) {
-  const base = shop.prices[item.id] ?? itemPrice(item, rules);
+export function offer(item, shop, rules = {}, source = activeSources(shop).find(s => s.pack === itemPack(item))) {
+  const base = source?.prices[item.id] ?? itemPrice(item, rules);
   const lot = item.flags?.["item-piles"]?.system?.quantityForPrice ?? 1;
   const { count, path } = stack(item, rules);
   const stackable = !!path;
@@ -43,21 +95,30 @@ export function offer(item, shop, rules = {}) {
   return { item, lot, rules, stackable, buy, sell: buy === null ? null : percent(buy, shop.buyback) };
 }
 
-export function stock(items, shop, rules = {}) {
+export function stock(items, shop, rules = {}, complete = true) {
   validateShop(shop);
-  const excluded = new Set(shop.excluded);
+  const sources = new Map(activeSources(shop).map(s => [s.pack, { ...s, excluded: new Set(s.excluded) }]));
   const keys = new Map();
+  const rows = [];
   for (const item of items) {
+    const source = sources.get(itemPack(item));
+    if (!source) continue;
     const key = item.type + "/" + item.name;
     keys.set(key, (keys.get(key) ?? 0) + 1);
+    if (!source.excluded.has(item.id)) rows.push(offer(item, shop, rules, source));
   }
-  return items.filter(item => !excluded.has(item.id)).map(item => ({
-    ...offer(item, shop, rules), uniqueName: keys.get(item.type + "/" + item.name) === 1,
-  }));
+  // An unlinked legacy item must have exactly one possible origin, even
+  // when a namesake has been excluded or one of the packs cannot be read.
+  for (const row of rows) row.uniqueName = complete && keys.get(row.item.type + "/" + row.item.name) === 1;
+  return rows;
+}
+
+export function itemSource(item) {
+  return item?.flags?.[MODULE]?.source ?? item?._stats?.compendiumSource ?? item?.flags?.core?.sourceId;
 }
 
 function matchingOffer(item, offers) {
-  const source = item.flags?.[MODULE]?.source ?? item._stats?.compendiumSource ?? item.flags?.core?.sourceId;
+  const source = itemSource(item);
   if (source) return offers.find(row => row.item.uuid === source && row.item.type === item.type);
   // Older hand-created gear may have no source. Never guess between namesakes.
   return offers.find(row => row.uniqueName && row.item.type === item.type && row.item.name === item.name);

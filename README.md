@@ -1,9 +1,9 @@
 # MK Vendor
 
 Turn a world actor into a shop and let players double-click its token to
-trade. Each shop uses the actor’s name and portrait, its own compendium,
-prices and exclusions. MK Vendor works independently of any campaign or
-game system.
+trade. Each shop combines gear from one or more Item compendiums. The GM
+chooses the sources, exclusions and prices for each NPC. MK Vendor works
+independently of any campaign or game system.
 
 ## Install
 
@@ -15,7 +15,7 @@ https://github.com/fchrysoulas/MK-Vendor/releases/latest/download/module.json
 ```
 
 In your world, enable **MK Vendor** under **Manage Modules**. Give players
-Observer access to the selected Item compendium. Keep one GM connected
+Observer access to each Item compendium they can trade from. Keep one GM connected
 to process purchases and sales.
 
 Use **Update** on the module in Setup for future versions. The module ID
@@ -30,19 +30,27 @@ inside `Data/modules/mk-vendor/` with Foundry stopped. The file
 1. Right-click a world NPC in **Actors** and choose **Manage vendor**.
    Alternatively, open **Actors → Vendors → Manage** and choose an actor
    or **New NPC**. The creation dialog offers the world's actor types.
-2. Select an Item compendium. The initial selection looks for packs named
-   Gear, Equipment or Items. Review the selection before opening the shop.
-   Each refresh reads the selected pack and includes new entries.
-3. Clear a checkbox to exclude an item from both buying and selling.
-   Use search and the type filter with **Exclude shown** or **Include shown**
-   to change a group. Switching compendiums clears the draft exclusions and
-   custom prices after confirmation.
+2. Use **+ Add compendium** for each source you want. New vendors start with
+   a suggested pack when available. Check the list on the left and use
+   **×** to remove a source. Each refresh includes newly added gear.
+3. Click a compendium on the left to see its gear. Clear an item's **Trade**
+   checkbox to exclude it from buying and selling at this vendor. Use search
+   and type filters with **Exclude shown** or **Include shown** to change
+   only the displayed rows. Click **All items** to review the combined list.
 4. Set **Adjustment %** and **Buyback %**, check **Open to players**, and
    click **Save vendor**. Opening shares the actor’s name and portrait.
    Place a token for the actor on the scene. Both linked and unlinked
    tokens use the same shop.
 5. Clear **Open to players** and save to close a shop. Its settings stay
    in the world, keyed by actor ID.
+
+The same item can appear in several compendiums. Each copy has its own
+checkbox and base price. The vendor remembers these choices if you remove
+and later add the same compendium. Shops created in version 1.0 retain
+their original pack, exclusions, prices, adjustment and buyback rate.
+
+Players can filter the combined list by compendium. If a pack is unavailable
+or private, players can still trade from the other accessible packs.
 
 A player can double-click a visible vendor token with the selection tool.
 The shop opens on **Buy**. GMs keep the usual sheet action. Hidden and secret
@@ -104,11 +112,13 @@ to `open`.
 
 The Sell tab accepts carried, identified, intact, unequipped gear matching
 the vendor’s stock. Extinguish active lights first. Gear matches by compendium
-source. Older copies without a source can match a unique name and type.
+source. Older copies without a source can match a unique name and type
+when all active compendiums are available. Excluded copies count toward
+this uniqueness check.
 Selling part of a stack leaves the remaining quantity on the character.
 
 Shops have unlimited stock and funds. The character’s inventory and purse
-record each exchange. The NPC inventory and compendium stay unchanged.
+record each exchange. The NPC inventory and source compendiums stay unchanged.
 An active GM processes trades in order and rechecks ownership, price,
 availability, quantity and funds. A private chat receipt goes to the trader
 and that GM. If the GM disconnects or a receipt stays pending, check the
@@ -131,6 +141,6 @@ and verify the player menu updates.
 1. Update `version` and the matching version in `download` in `module.json`.
    Keep the `manifest` URL stable.
 2. Run `npm test` and `npm run build`. Commit and push the changes to GitHub.
-3. Tag that commit with the corresponding version, for example `v1.0.1`,
+3. Tag that commit with the corresponding version, for example `v1.1.1`,
    and push the tag. GitHub Actions checks the tag and manifest, runs the
    tests, and publishes both files together as a GitHub release.

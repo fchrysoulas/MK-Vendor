@@ -1,8 +1,8 @@
 import { canTrade, isNPC, purse, setPurse, systemRules, vendorTypes } from "./system.js";
-import { defaultShop, gear, resale, stock, validateShop } from "./model.js";
-import { gearPack, saveShop, shops, tradeRequest } from "./trade.js";
+import { activeSources, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setSource, stock, validateShop } from "./model.js";
+import { catalogue, saveShop, shops, tradeRequest } from "./trade.js";
 import { escapeHTML as html } from "./requests.js";
-import { detail, frame, list, pricePreview, rowId, totals, visible } from "./view.js";
+import { addOptions, detail, frame, list, pricePreview, rowId, sourceLabels, sourcePanel, totals, visible } from "./view.js";
 
 const alphabetical = (a, b) => a.name.localeCompare(b.name);
 const notify = error => {
@@ -52,24 +52,26 @@ export function createVendorUI(game, requests) {
       if (!gm && this.mode === "manage") this.mode = "buy";
       if (gm && !saved[this.vendorId]) this.mode = "manage";
       this.previous = JSON.stringify(saved[this.vendorId]);
-      this.draft = structuredClone(saved[this.vendorId] ?? defaultShop(game.packs, this.rules.system));
+      this.draft = normalizeShop(structuredClone(saved[this.vendorId] ?? defaultShop(game.packs, this.rules.system)));
+      this.filter = "";
       this.dirty = false;
       const players = game.actors.contents.filter(a => a.id !== this.vendorId
         && canTrade(a, game.user, this.rules, saved)).sort(alphabetical);
       this.actor = players.find(a => a.id === (this.actorId ?? game.user.character?.id)) ?? players[0];
       this.actorId = this.actor?.id;
       this.account = purse(this.actor, this.rules);
-      const packs = gm ? game.packs.contents.filter(p => p.documentName === "Item" && p.visible) : [];
-      let loadError;
-      this.items = [];
-      if (vendor) {
-        try {
-          const pack = gearPack(game, this.draft, game.user);
-          this.items = gear(await pack.getDocuments(), this.rules);
-        } catch (error) { loadError = error.message; }
-      }
+      this.optionsForStock = gm ? game.packs.contents.filter(p => p.documentName === "Item" && p.visible)
+        .sort((a, b) => (a.title ?? a.collection).localeCompare(b.title ?? b.collection)) : [];
+      const data = vendor ? await catalogue(game, this.draft, game.user, this.rules)
+        : { items: [], packs: new Map(), complete: true };
+      this.items = data.items;
+      this.loaded = data.packs;
+      this.labels = sourceLabels(data.packs);
+      this.complete = data.complete;
+      const loadError = this.mode !== "manage" && !data.complete
+        ? "Some compendiums are unavailable. Ask the GM to check Observer access." : "";
       return frame({ gm, vendor, vendors, saved, actor: this.actor, players, mode: this.mode,
-        packs, items: this.items, draft: this.draft, loadError, account: this.account });
+        packs: this.optionsForStock, items: this.items, labels: this.labels, draft: this.draft, loadError, account: this.account });
     }
 
     _replaceHTML(result, content) {
@@ -91,14 +93,56 @@ export function createVendorUI(game, requests) {
 
     find(selector) { return this.root.querySelector(selector); }
 
+    drawSources() {
+      const panel = this.find(".mv-sources");
+      const scroll = panel.scrollTop;
+      panel.innerHTML = sourcePanel(this.draft, this.items, this.labels, this.filter);
+      panel.scrollTop = scroll;
+    }
+
+    filterItems(id) {
+      this.filter = id;
+      this.find('[name="category"]').value = "";
+      this.find('[name="search"]').value = "";
+      this.drawList();
+      this.find(".mv-list").scrollTop = 0;
+    }
+
+    async changeSource(id, add) {
+      if (this.mode !== "manage" || !game.user.isGM || !id) return;
+      const next = structuredClone(this.draft);
+      setSource(next, id, add);
+      if (add) {
+        this.find('[name="pack"]').value = "";
+        if (this.loaded.has(id)) return;
+        const data = await catalogue(game, next, game.user, this.rules, id);
+        if (!data.packs.has(id)) throw new Error("Could not load this Item compendium.");
+        this.loaded.set(id, data.packs.get(id));
+        this.items = gear([...this.items, ...data.items], this.rules);
+      } else {
+        this.loaded.delete(id);
+        this.items = this.items.filter(item => itemPack(item) !== id);
+      }
+      this.draft = next;
+      this.dirty = true;
+      this.labels = sourceLabels(this.loaded);
+      this.find('[name="pack"]').innerHTML = addOptions(this.optionsForStock, this.draft);
+      const types = [...new Set(this.items.map(i => i.type))].sort();
+      this.find('[name="category"]').replaceChildren(new Option("All types", ""), ...types.map(t => new Option(t, t)));
+      this.filterItems(add ? id : "");
+      this.find('.mv-sources [aria-pressed="true"]')?.scrollIntoView({ block: "nearest" });
+    }
+
     drawList() {
       const managing = this.mode === "manage";
-      const offers = managing ? this.items.map(item => ({ item })) : stock(this.items, this.draft, this.rules);
+      if (managing) this.drawSources();
+      const offers = managing ? this.items.map(item => ({ item })) : stock(this.items, this.draft, this.rules, this.complete);
       const rows = this.mode === "sell" ? resale(this.actor?.items.contents ?? [], offers) : offers;
-      this.shown = visible(rows, this.find('[name="search"]').value, this.find('[name="category"]').value);
+      this.shown = visible(rows, this.find('[name="search"]').value, this.find('[name="category"]').value,
+        managing ? this.filter : this.find('[name="source"]')?.value);
       if (!this.shown.some(row => rowId(row) === this.selected)) this.selected = this.shown[0] && rowId(this.shown[0]);
       this.find("[data-count]").textContent = `${this.shown.length} of ${rows.length}`;
-      this.find(".mv-list").innerHTML = list(this.shown, this.mode, this.draft, this.selected, this.rules, this.account.unit);
+      this.find(".mv-list").innerHTML = list(this.shown, this.mode, this.draft, this.selected, this.rules, this.account.unit, this.labels);
       if (!managing) this.drawDetail();
     }
 
@@ -119,15 +163,15 @@ export function createVendorUI(game, requests) {
       if (this.mode !== "manage" || field.tagName !== "INPUT") return;
       this.dirty = true;
       const line = field.closest("[data-id]");
-      const id = line?.dataset.id;
+      const item = line && this.items.find(entry => entry.uuid === line.dataset.id);
       if (field.name === "included") {
-        this.draft.excluded = this.draft.excluded.filter(key => key !== id);
-        if (!field.checked) this.draft.excluded.push(id);
+        setIncluded(this.draft, [item], field.checked);
+        this.drawSources();
       } else if (field.name === "open") this.draft.open = field.checked;
       else if (field.name === "price") {
-        if (field.value === "") delete this.draft.prices[id];
-        else this.draft.prices[id] = field.valueAsNumber;
-        const item = this.items.find(entry => entry.id === id);
+        const source = activeSources(this.draft).find(s => s.pack === itemPack(item));
+        if (field.value === "") delete source.prices[item.id];
+        else source.prices[item.id] = field.valueAsNumber;
         line.querySelector(".mv-price").innerHTML = pricePreview(item, this.draft, this.rules, this.account.unit);
       } else if (["margin", "buyback"].includes(field.name)) {
         this.draft[field.name] = field.valueAsNumber;
@@ -136,31 +180,14 @@ export function createVendorUI(game, requests) {
     }
 
     async select(field) {
-      if (field.name === "category") return this.drawList();
+      if (field.name === "category" || field.name === "source") return this.drawList();
       if (field.name === "actor") this.actorId = field.value;
       if (field.name === "vendor") {
         if (!await this.discard()) { field.value = this.vendorId; return; }
         this.vendorId = field.value;
         this.selected = null;
       }
-      if (field.name === "pack") {
-        if ((this.draft.excluded.length || Object.keys(this.draft.prices).length) && !await DialogV2.confirm({
-          window: { title: "Change stock" }, rejectClose: false,
-          content: "<p>Use the new compendium and clear this vendor’s exclusions and custom prices?</p>",
-        })) { field.value = this.draft.pack; return; }
-        const next = { ...this.draft, pack: field.value, excluded: [], prices: {} };
-        try {
-          const items = gear(await gearPack(game, next, game.user).getDocuments(), this.rules);
-          this.draft = next;
-          this.items = items;
-          this.dirty = true;
-          this.find(".mv-warning")?.remove();
-          const type = this.find('[name="category"]');
-          type.replaceChildren(new Option("All types", ""), ...[...new Set(items.map(i => i.type))].sort().map(t => new Option(t, t)));
-          this.drawList();
-        } catch (error) { field.value = this.draft.pack; throw error; }
-        return;
-      }
+      if (field.name === "pack") return this.changeSource(field.value, true);
       await this.render({ force: true });
     }
 
@@ -177,6 +204,8 @@ export function createVendorUI(game, requests) {
     }
 
     async action(action, id) {
+      if (action === "filter") return this.filterItems(id);
+      if (action === "remove") return this.changeSource(id, false);
       if (action === "select") {
         this.selected = id;
         for (const button of this.root.querySelectorAll('[data-do="select"]')) {
@@ -214,11 +243,14 @@ export function createVendorUI(game, requests) {
           if (this.rendered) {
             const search = this.find('[name="search"]').value;
             const category = this.find('[name="category"]').value;
+            const source = this.find('[name="source"]')?.value;
             const offset = this.find(".mv-list").scrollTop;
             await this.render({ force: true });
             if (this.vendorId === request.vendorId && this.mode === request.side) {
               this.find('[name="search"]').value = search;
               this.find('[name="category"]').value = category;
+              const filter = this.find('[name="source"]');
+              if (filter && source && this.labels.has(source)) filter.value = source;
               this.drawList();
               this.find(".mv-list").scrollTop = offset;
             }
@@ -232,12 +264,7 @@ export function createVendorUI(game, requests) {
         ui.notifications.info("Vendor saved.");
         if (this.draft.open) this.mode = "buy";
       } else if (action === "include" || action === "exclude") {
-        const excluded = new Set(this.draft.excluded);
-        for (const { item } of this.shown) {
-          if (action === "exclude") excluded.add(item.id);
-          else excluded.delete(item.id);
-        }
-        this.draft.excluded = [...excluded];
+        setIncluded(this.draft, this.shown.map(row => row.item), action === "include");
         this.dirty = true;
         return this.drawList();
       } else {

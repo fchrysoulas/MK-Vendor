@@ -23,6 +23,8 @@ Hooks.once("init", () => {
     });
   }
   Hooks.on("userConnected", shop.refresh);
+  Hooks.on("updateCompendium", shop.packChanged);
+  Hooks.on("updateActor", shop.actorChanged);
   Hooks.on("renderActorDirectory", (_app, element) => {
     const root = element instanceof HTMLElement ? element : element[0];
     bindDirectory(game, root, shop.open);

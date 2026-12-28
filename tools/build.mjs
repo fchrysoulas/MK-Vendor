@@ -7,7 +7,7 @@ const repository = "https://github.com/fchrysoulas/MK-Vendor";
 const assets = [
   "module.json", "README.md", "styles/mk-vendor.css",
   "scripts/main.js", "scripts/interaction.js", "scripts/model.js", "scripts/requests.js",
-  "scripts/system.js", "scripts/trade.js", "scripts/ui.js", "scripts/view.js",
+  "scripts/system.js", "scripts/trade.js", "scripts/ui.js", "scripts/view.js", "scripts/writes.js",
 ];
 
 export function buildVendor(output = path.join(root, "dist"), tag) {

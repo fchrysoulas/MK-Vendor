@@ -6,13 +6,14 @@ import { test } from "node:test";
 
 import { buildVendor } from "../tools/build.mjs";
 import {
-  activeSources, defaultShop, gear, normalizeShop, offer, quote, resale, setIncluded, setQuantity, setSource, stock, validateShop,
+  activeSources, bulkEdit, defaultShop, gear, normalizeShop, offer, quote, resale, setIncluded, setQuantity, setSource, stock, validateShop,
 } from "../scripts/model.js";
 import { MODULE, change, copper, money, parseVendorFunds, purse, setPurse, systemRules, vendorTypes } from "../scripts/system.js";
 import { bindDirectory, bindToken, registerInteractions } from "../scripts/interaction.js";
-import { catalogue, checkout, saveShop, tradeRequest } from "../scripts/trade.js";
+import { catalogue, checkout, inspectOffer, saveShop, tradeRequest } from "../scripts/trade.js";
 import { createRequests } from "../scripts/requests.js";
-import { detail, frame, list, rowId, sourceLabels, sourcePanel, totals, visible } from "../scripts/view.js";
+import { createVendorUI } from "../scripts/ui.js";
+import { bulkEditor, detail, frame, inspection, list, rowId, sourceLabels, sourcePanel, totals, visible } from "../scripts/view.js";
 
 const packId = "supplies.gear";
 const collection = entries => {
@@ -162,6 +163,45 @@ test("two NPCs selling from the same packs keep independent exclusions and price
   assert.deepEqual(visible(stock(items, saved.other), "bag", "").map(row => row.buy), [77]);
   assert.deepEqual(visible(await rows(), "bag", "").map(row => row.buy).sort((a, b) => a - b), [40, 110]);
   assert.deepEqual(saved.npc, shop);
+});
+
+test("bulk edits target only filtered pack entries and leave the saved shop untouched until save", async () => {
+  const { shop, game, load, copy, items } = await twoPacks();
+  const before = structuredClone(shop);
+  const rows = (await load()).items.map(item => ({ item }));
+  const targets = visible(rows, "BaG", "Basic", secondId).map(row => row.item);
+  assert.deepEqual(targets, [copy]);
+  const edited = bulkEdit(shop, targets, { price: 99, stock: 0, included: false });
+  assert.deepEqual(shop, before);
+  assert.deepEqual(edited.sources[0], before.sources[0]);
+  assert.deepEqual(edited.sources[1], { pack: secondId, excluded: ["bag"], prices: { bag: 99 }, quantities: { bag: 0 } });
+  const next = bulkEdit(edited, [copy, items[1]], { stock: 6, included: true });
+  assert.equal(next.sources[1].prices.bag, 99);
+  assert.equal(next.sources[0].quantities.lot, 6);
+  assert.equal(next.sources[1].quantities.bag, 6);
+  assert.deepEqual(next.sources.map(s => s.excluded), [[], []]);
+  const cleared = bulkEdit(next, [copy], { price: null, stock: null });
+  assert.deepEqual(cleared.sources[1], { pack: secondId, excluded: [], prices: {} });
+  assert.equal(cleared.sources[0].quantities.lot, 6);
+  assert.equal(cleared.sources[0].prices.bag, 110);
+  assert.deepEqual(game.settings.get(MODULE, "shops").npc, before);
+  await saveShop(game, "npc", cleared, JSON.stringify(before));
+  assert.deepEqual(game.settings.get(MODULE, "shops").npc, cleared);
+});
+
+test("bulk changes are all-or-nothing, retain disabled packs and use individual units for lots", async () => {
+  const { shop, items, copy } = await twoPacks();
+  setSource(shop, secondId, false);
+  const before = structuredClone(shop);
+  for (const invalid of [{ price: 0 }, { stock: -1 }, { price: 1.5 }, { stock: NaN }, { price: Number.MAX_SAFE_INTEGER }]) {
+    assert.throws(() => bulkEdit(shop, items, { included: true, ...invalid }));
+  }
+  assert.throws(() => bulkEdit(shop, [...items, copy], { stock: 0 }), /compendium/);
+  assert.deepEqual(shop, before);
+  const next = bulkEdit(shop, items, { stock: 7, price: 10, included: true });
+  assert.deepEqual(next.sources[1], before.sources[1]);
+  assert.deepEqual(quote(stock(items, next)[1], "buy", 2, 20), { amount: 20, quantity: 6, after: 0, stockAfter: 1 });
+  assert.deepEqual(bulkEdit(next, items, {}), next);
 });
 
 test("checkout and buyback follow the exact source even with duplicate item IDs and names", async () => {
@@ -438,6 +478,125 @@ test("lot trades debit and return every unit and leave partial lots unavailable"
   assert.match(detail(offers()[1], "buy"), /max="1"/);
 });
 
+test("Manage and Buy display the same lot size, even before an excluded item is enabled", () => {
+  const { shop, items, offers } = fixture();
+  const lot = items[1];
+  assert.match(list(offers(), "buy", shop), /Lot of 3/);
+  shop.excluded = [lot.id];
+  assert.match(list([{ item: lot }], "manage", shop), /Lot of 3/);
+  assert.match(list([{ item: items[0] }], "manage", shop), /Each/);
+  const invalid = item("bad", 10, 0);
+  assert.match(list([{ item: invalid }], "manage", shop), /Invalid lot/);
+  assert.match(detail(offer(invalid, shop), "buy"), /check the lot size/);
+  assert.throws(() => quote(offer(invalid, shop), "buy", 1, 100), /unavailable/);
+});
+
+test("Buy filters combine with search, type and source using adjusted prices and complete lots", async () => {
+  const { current, offers, buy, run } = await limited({ bag: 0, lot: 2 });
+  current().margin = 20;
+  const ids = filters => visible(offers(), "gear", "Basic", packId, filters).map(row => row.item.id);
+  assert.deepEqual(ids({}), ["bag", "lot", "blank"]);
+  assert.deepEqual(ids({ inStock: true }), ["blank"]);
+  assert.deepEqual(ids({ affordable: true, balance: 120 }), ["bag", "lot"]);
+  assert.deepEqual(ids({ affordable: true, balance: 119 }), ["lot"]);
+  assert.deepEqual(ids({ affordable: true, balance: null }), []);
+  const both = { affordable: true, inStock: true, balance: 6 };
+  assert.deepEqual(ids(both), []);
+  current().sources[0].quantities.lot = 3;
+  assert.deepEqual(ids(both), ["lot"]);
+  assert.deepEqual(visible(offers(), "lot", "", secondId, both), []);
+  assert.deepEqual(visible(offers(), "lot", "Weapon", packId, both), []);
+  await run(buy(1, "lot"));
+  assert.deepEqual(ids(both), []);
+});
+
+test("inspection uses the selected source, owned copy and adjusted price without editing anything", async () => {
+  const { game, user, shop, actor, second, copy, rows, run } = await twoPacks();
+  shop.funds = 18272;
+  copy.system.description = "For long journeys.";
+  copy.system.subtext = "Handmade";
+  second.getDocument = async id => id === copy.id ? copy : null;
+  const row = (await rows()).find(entry => entry.item === copy);
+  const view = await inspectOffer({ ...game, user }, "npc", actor.id, row);
+  const sheet = inspection(view, "cp", "Market & <more>");
+  assert.match(sheet, /For long journeys/);
+  assert.match(sheet, /Handmade/);
+  assert.match(sheet, /Market &amp; &lt;more&gt;/);
+  assert.match(sheet, /4 sp/);
+  assert.doesNotMatch(sheet, /18272|182 gp|<input|<button|<more>/);
+  assert.equal(actor.items.size, 0);
+  await run(tradeRequest("npc", actor, row, "buy", 1));
+  const [sale] = resale(actor.items.contents, await rows());
+  sale.owned.name = "My <bag>";
+  sale.owned.system.description = { value: "Worn straps." };
+  const owned = await inspectOffer({ ...game, user }, "npc", actor.id, sale);
+  const preview = inspection(owned, "cp", "Market");
+  assert.match(preview, /My &lt;bag&gt;/);
+  assert.match(preview, /Worn straps/);
+  assert.match(preview, /2 sp/);
+  assert.doesNotMatch(preview, /long journeys/);
+  assert.equal(owned.owned.system.quantity, 1);
+  actor.testUserPermission = () => false;
+  await assert.rejects(inspectOffer({ ...game, user }, "npc", actor.id, sale), /inventory/);
+});
+
+test("inspection rechecks access after loading and withholds unidentified descriptions and stats", async () => {
+  const { game, user, actor, pack, items, offers, shop } = fixture();
+  game.user = user;
+  const [row] = offers();
+  const preview = () => inspectOffer(game, "npc", actor.id, row);
+  items[0].system.identification = { identified: false };
+  items[0].system.description = "Secret name";
+  items[0].system.subtext = "Secret power";
+  assert.doesNotMatch(inspection(row, "credits", "shop"), /Secret/);
+  pack.getDocument = async () => { shop.open = false; return items[0]; };
+  await assert.rejects(preview(), /available/);
+  shop.open = true;
+  pack.getDocument = async () => { shop.excluded = ["bag"]; return items[0]; };
+  await assert.rejects(preview(), /available/);
+  shop.excluded = [];
+  pack.getDocument = async () => { pack.testUserPermission = () => false; return items[0]; };
+  await assert.rejects(preview(), /available/);
+  pack.getDocument = () => assert.fail("Cannot read a private pack");
+  await assert.rejects(preview(), /available/);
+});
+
+test("availability filters stay on Buy, bulk controls stay in Manage and sold-out gear is inspectable", () => {
+  const { vendor, actor, shop, items, offers } = fixture();
+  const render = mode => frame({ vendors: [vendor], vendor, players: [actor], actor, saved: { npc: shop },
+    mode, gm: true, draft: shop, items, packs: [], buyFilters: { inStock: true, affordable: true } });
+  assert.match(render("buy"), /name="inStock" checked/);
+  assert.match(render("buy"), /name="affordable" checked/);
+  assert.doesNotMatch(render("buy"), /data-do="bulk"/);
+  assert.doesNotMatch(render("sell"), /name="inStock"|name="affordable"|data-do="bulk"/);
+  assert.match(render("manage"), /data-do="bulk"/);
+  assert.doesNotMatch(render("manage"), /name="inStock"|name="affordable"/);
+  assert.match(bulkEditor(2, 1, "<marks>"), /2 shown items[\s\S]*&lt;marks&gt;/);
+  assert.match(detail({ ...offers()[0], inStock: 0 }, "buy"), /Inspect item[\s\S]*Sold out/);
+  assert.match(detail(offers()[2], "buy"), /Inspect item/);
+});
+
+test("an overflowing compendium price disables only that offer and still counts for ambiguous resale", async () => {
+  const { shop, items, offers, buy, run, actor } = fixture();
+  const huge = item("huge", 100_000_000_000_000);
+  huge.name = items[0].name;
+  items.push(huge);
+  const bad = offers().find(row => row.item === huge);
+  assert.equal(bad.buy, null);
+  assert.equal(bad.sell, null);
+  assert.match(list([bad], "buy", shop), /Ask GM/);
+  assert.throws(() => buy(1, huge.id), /unavailable/);
+  await assert.rejects(run({ ...buy(), source: huge.uuid }), /unavailable/);
+  assert.deepEqual(resale([items[0]], offers()), []);
+  await run(buy());
+  assert.equal(actor.items.size, 1);
+  shop.prices.huge = 11;
+  await run(buy(1, huge.id));
+  assert.equal(copper(actor.system.coins), 231);
+  shop.prices.huge = huge.system.cost;
+  assert.throws(() => validateShop(shop), /too large/);
+});
+
 test("the last unit can only be purchased once, and a stale GM edit cannot restore it", async () => {
   const { game, actor, current, remaining, run, buy } = await limited({ bag: 1 });
   const other = { ...actor, id: "other", items: collection([]), system: structuredClone(actor.system),
@@ -458,6 +617,109 @@ test("the last unit can only be purchased once, and a stale GM edit cannot resto
   assert.equal(actor.items.size, 1);
   assert.equal(other.items.size, 0);
   assert.equal(copper(other.system.coins), 342);
+});
+
+test("a second GM edits through the active GM without restoring another shop's sold stock or funds", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const { game, runtime, gm, current, remaining, actor, run, buy, settings } = await limited({ bag: 1 }, 0);
+  const other = { id: "other", active: true, isGM: true };
+  game.users.set(other.id, other);
+  game.actors.set("second", { id: "second", type: "NPC" });
+  const second = { ...game, user: other };
+  const receiver = createRequests(game, runtime);
+  const sender = createRequests(second, {
+    randomID: runtime.randomID,
+    async send(data) {
+      assert.deepEqual(data.whisper, [other.id, gm.id]);
+      const message = {
+        ...structuredClone(data), id: runtime.randomID(), author: other, timestamp: Date.now(),
+        async update(changes) {
+          assert.equal(changes["flags.mk-vendor.-=request"], null);
+          updateFields(message, changes);
+          sender.updated(message, changes, {}, gm.id);
+        },
+      };
+      await receiver.created(message, {}, other.id);
+      return message;
+    },
+  });
+  const draft = structuredClone(current());
+  const previous = JSON.stringify(draft);
+  await assert.rejects(saveShop(second, "second", draft), /active GM/);
+  await Promise.all([run(buy()), sender.submit({ action: "save", vendorId: "second", draft })]);
+  assert.deepEqual(game.settings.get(MODULE, "shops").second, draft);
+  await assert.rejects(sender.submit({ action: "save", vendorId: "npc", draft, previous }), /changed/);
+  assert.equal(remaining("bag"), 0);
+  assert.equal(current().funds, 100);
+  assert.equal(actor.items.size, 1);
+  settings.wallet = "vendor";
+  await sender.submit({ action: "purse", actorId: actor.id, previous: 0, amount: 20 });
+  assert.equal(actor.flags[MODULE].balance, 20);
+  other.hasPermission = () => false;
+  await assert.rejects(sender.submit({ action: "save", vendorId: "second", draft, previous }), /world settings/);
+});
+
+test("a player cannot forward GM edits or claim a GM identity in the request", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  t.mock.method(console, "warn", () => {});
+  const { game, gm, user, shop, actor, settings, runtime } = fixture();
+  settings.wallet = "vendor";
+  const receiver = createRequests(game, runtime);
+  for (const request of [
+    { action: "save", vendorId: "npc", previous: JSON.stringify(shop), draft: { ...shop, margin: 99 } },
+    { action: "purse", actorId: actor.id, amount: 999, previous: 0 },
+  ]) {
+    const message = {
+      author: user, whisper: [gm.id, user.id], id: runtime.randomID(), timestamp: Date.now(),
+      flags: { [MODULE]: { gm: gm.id, id: runtime.randomID(), status: "pending", request: { ...request, userId: gm.id } } },
+      async update(changes) { updateFields(message, changes); },
+    };
+    assert.equal(receiver.created({ ...message, author: null, whisper: [gm.id] }, {}, undefined), undefined);
+    await receiver.created(message, {}, user.id);
+    assert.equal(message.flags[MODULE].status, "failed");
+    assert.match(message.flags[MODULE].result, /connected GM/);
+  }
+  assert.equal(game.settings.get(MODULE, "shops").npc.margin, 0);
+  assert.equal(purse(actor, systemRules(game)).balance, 0);
+});
+
+test("queued edits recheck the active GM, the sender and the deadline before writing", async () => {
+  const { game, shop, actor, settings } = fixture();
+  const other = { id: "other", active: true, isGM: true };
+  game.users.set(other.id, other);
+  settings.wallet = "vendor";
+  const origin = { userId: other.id, deadline: Date.now() + 25000 };
+  const save = () => saveShop(game, "npc", { ...shop, margin: 20 }, JSON.stringify(shop), origin);
+  const demoted = save();
+  other.isGM = false;
+  await assert.rejects(demoted, /connected GM/);
+  other.isGM = true;
+  await assert.rejects(setPurse(game, actor, 10, 0, { ...origin, deadline: Date.now() - 1 }), /expired/);
+  const pending = [save(), setPurse(game, actor, 10, 0, origin)];
+  game.users.activeGM = other;
+  await Promise.all(pending.map(result => assert.rejects(result, /active GM/)));
+  assert.equal(game.settings.get(MODULE, "shops").npc.margin, 0);
+  assert.equal(purse(actor, systemRules(game)).balance, 0);
+});
+
+test("purse edits wait for checkout, reject stale balances and recover after a cancelled trade", async () => {
+  const { game, actor, settings, runtime, buy, run } = fixture();
+  settings.wallet = "vendor";
+  const requests = createRequests(game, runtime);
+  const edit = (previous, amount) => requests.submit({ action: "purse", actorId: actor.id, previous, amount });
+  await edit(0, 250);
+  const purchase = run(buy());
+  const stale = edit(250, 500);
+  await purchase;
+  await assert.rejects(stale, /purse changed/);
+  assert.equal(actor.flags[MODULE].balance, 150);
+  await assert.rejects(edit(250, 600), /purse changed/);
+  actor.createEmbeddedDocuments = async () => [];
+  await Promise.all([assert.rejects(run(buy()), /unchanged/), edit(150, 300)]);
+  assert.equal(actor.flags[MODULE].balance, 300);
+  actor.update = async () => {};
+  await assert.rejects(edit(300, 10), /not confirmed/);
 });
 
 test("matching IDs in two compendiums and two vendor shops keep separate counts on both sides", async () => {
@@ -714,6 +976,112 @@ test("shop rendering escapes names, hides management from players and filters by
   assert.doesNotMatch(totals(rows[0], "buy", actor, 4, true, true), /data-do="trade"/);
 });
 
+function windowFixture(t, game, confirm) {
+  const original = globalThis.foundry;
+  t.after(() => {
+    if (original === undefined) delete globalThis.foundry;
+    else globalThis.foundry = original;
+  });
+  let app;
+  class ApplicationV2 {
+    constructor() { app = this; }
+    async render(options) { this.markup = await this._renderHTML({}, options); }
+    async close(options) { this.closed = options; return this; }
+  }
+  globalThis.foundry = { applications: { api: { ApplicationV2, DialogV2: { confirm } } } };
+  const ui = createVendorUI(game, {});
+  return { app, ui };
+}
+
+test("the bulk dialog changes only shown rows, handles cancel and reset, and never saves directly", async t => {
+  const { game, items, shop } = fixture();
+  const { app, ui } = windowFixture(t, game);
+  await ui.open("npc", "manage");
+  app.shown = [{ item: items[1] }];
+  const original = structuredClone(app.draft);
+  let draws = 0;
+  app.drawList = () => { draws++; };
+  const dialog = foundry.applications.api.DialogV2;
+  dialog.prompt = async () => false;
+  await app.action("bulk");
+  assert.equal(app.dirty, false);
+  const fields = {
+    stock: { value: "", validity: { badInput: false } }, price: { value: "", validity: { badInput: false } },
+    unlimited: { checked: false }, resetPrice: { checked: false }, trade: { value: "" },
+  };
+  dialog.prompt = async options => options.ok.callback({}, { form: { elements: fields } });
+  await app.action("bulk");
+  assert.equal(draws, 0);
+  assert.deepEqual(app.draft, original);
+  fields.stock = { value: "0", valueAsNumber: 0 };
+  fields.price = { value: "12", valueAsNumber: 12 };
+  fields.trade.value = "exclude";
+  await app.action("bulk");
+  assert.equal(app.dirty, true);
+  assert.deepEqual(app.draft.sources[0], { pack: packId, excluded: ["lot"], prices: { lot: 12 }, quantities: { lot: 0 } });
+  fields.unlimited.checked = fields.resetPrice.checked = true;
+  fields.trade.value = "include";
+  await app.action("bulk");
+  assert.equal(draws, 2);
+  assert.deepEqual(app.draft, original);
+  assert.deepEqual(game.settings.get(MODULE, "shops").npc, shop);
+  dialog.prompt = () => assert.fail("Cannot bulk edit an empty list or in Buy");
+  app.shown = [];
+  await app.action("bulk");
+  app.mode = "buy";
+  app.shown = [{ item: items[0] }];
+  await app.action("bulk");
+});
+
+test("closing Manage keeps a cancelled draft and does not prompt again after discard", async t => {
+  const { game } = fixture();
+  const answers = [false, true];
+  const { app, ui } = windowFixture(t, game, () => answers.shift());
+  await ui.open("npc", "manage");
+  app.input({ name: "open", tagName: "INPUT", checked: false, closest: () => null });
+  const options = { animate: false };
+  await app.close(options);
+  assert.equal(app.closed, undefined);
+  assert.equal(app.dirty, true);
+  assert.equal(app.draft.open, false);
+  await app.close(options);
+  assert.equal(app.closed, options);
+  assert.equal(app.dirty, false);
+  await ui.open("npc", "manage");
+  assert.equal(app.draft.open, true);
+  await app.close({});
+  assert.deepEqual(app.closed, {});
+});
+
+test("automatic refresh reuses complete packs only; manual refresh and checkout read fresh documents", async t => {
+  const { game, user, pack, items, run, buy } = fixture();
+  let reads = 0;
+  pack.getDocuments = async () => { reads++; return [...items]; };
+  const { app, ui } = windowFixture(t, game);
+  await ui.open("npc", "buy");
+  const refresh = () => app.render({ reuseCatalogue: true });
+  await refresh();
+  assert.equal(reads, 1);
+  await run(buy());
+  assert.equal(reads, 2);
+  await app.action("refresh");
+  assert.equal(reads, 3);
+  items.push(item("new"));
+  ui.packChanged(pack);
+  await refresh();
+  assert.equal(reads, 4);
+  assert.ok(app.items.some(entry => entry.id === "new"));
+  game.user = user;
+  pack.testUserPermission = who => who.isGM;
+  await refresh();
+  assert.equal(app.complete, false);
+  assert.deepEqual(app.items, []);
+  pack.testUserPermission = () => true;
+  await refresh();
+  assert.equal(reads, 5);
+  assert.equal(app.complete, true);
+});
+
 test("the release contains a root manifest, all runtime files and a stable update URL", () => {
   const output = fs.mkdtempSync(path.join(os.tmpdir(), "mk-vendor-test-"));
   try {
@@ -722,6 +1090,7 @@ test("the release contains a root manifest, all runtime files and a stable updat
     assert.equal(manifest.id, MODULE);
     assert.equal(manifest.relationships?.systems, undefined);
     assert.ok(names.includes("module.json"));
+    assert.ok(names.includes("scripts/writes.js"));
     for (const asset of [...manifest.esmodules, ...manifest.styles]) assert.ok(names.includes(asset));
     assert.ok(names.every(name => /^(?:module\.json|README\.md|scripts\/.+\.js|styles\/.+\.css)$/.test(name)));
     assert.equal(manifest.manifest, manifest.url + "/releases/latest/download/module.json");

@@ -61,6 +61,30 @@ export function setIncluded(shop, items, included) {
   for (const source of activeSources(shop)) source.excluded = [...grouped.get(source.pack)];
 }
 
+// Omitted fields keep their values. An explicit null restores the default;
+// zero is a stock count, not a request for unlimited stock.
+export function bulkEdit(draft, items, changes) {
+  const next = structuredClone(normalizeShop(draft));
+  const sources = new Map(activeSources(next).map(source => [source.pack, source]));
+  for (const item of items) {
+    const source = sources.get(itemPack(item));
+    if (!source) throw new Error("The compendium changed. Check the items shown.");
+    if (changes.stock === null) delete source.quantities?.[item.id];
+    else if (changes.stock !== undefined) setQuantity(source, item.id, changes.stock);
+    if (changes.price === null) delete source.prices[item.id];
+    else if (changes.price !== undefined) source.prices[item.id] = changes.price;
+  }
+  // Check for empty maps once per pack rather than once per cleared item.
+  if (changes.stock === null) {
+    for (const source of sources.values()) {
+      if (source.quantities && !Object.keys(source.quantities).length) delete source.quantities;
+    }
+  }
+  if (typeof changes.included === "boolean") setIncluded(next, items, changes.included);
+  validateShop(next);
+  return next;
+}
+
 export function validateShop(shop) {
   if (!Number.isSafeInteger(shop.margin) || shop.margin < -99 || shop.margin > 10000) {
     throw new Error("Enter a whole price adjustment between −99% and +10,000%.");
@@ -88,7 +112,9 @@ export function validateShop(shop) {
       throw new Error("Enter positive whole prices or clear the fields to use compendium prices.");
     }
     if (!source.disabled) {
-      for (const value of Object.values(source.prices)) percent(percent(value, 100 + shop.margin), shop.buyback);
+      for (const value of Object.values(source.prices)) {
+        if (percent(percent(value, 100 + shop.margin), shop.buyback) === null) throw new Error("This price is too large.");
+      }
     }
   }
   if (shop.open && !activeSources(shop).length) {
@@ -99,8 +125,13 @@ export function validateShop(shop) {
 // Prices are for one complete lot. Round once per lot, then multiply by the number traded.
 function percent(amount, rate) {
   const product = amount * rate;
-  if (!Number.isSafeInteger(product)) throw new Error("This price is too large.");
+  if (amount === null || !Number.isSafeInteger(product)) return null;
   return rate ? Math.max(1, Math.round(product / 100)) : 0;
+}
+
+export function lotSize(item) {
+  const lot = item.flags?.["item-piles"]?.system?.quantityForPrice ?? 1;
+  return Number.isSafeInteger(lot) && lot > 0 ? lot : null;
 }
 
 export function gear(documents, rules = {}) {
@@ -110,10 +141,11 @@ export function gear(documents, rules = {}) {
 
 export function offer(item, shop, rules = {}, source = activeSources(shop).find(s => s.pack === itemPack(item))) {
   const base = source?.prices[item.id] ?? itemPrice(item, rules);
-  const lot = item.flags?.["item-piles"]?.system?.quantityForPrice ?? 1;
+  const lot = lotSize(item);
   const { count, path } = stack(item, rules);
   const stackable = !!path;
-  const buy = count !== null && (stackable || lot === 1) && base > 0 && Number.isSafeInteger(lot) && lot > 0 ? percent(base, 100 + shop.margin) : null;
+  // An unusable compendium price must not prevent trading other entries.
+  const buy = count !== null && (stackable || lot === 1) && base > 0 && lot !== null ? percent(base, 100 + shop.margin) : null;
   const inStock = source?.quantities?.[item.id];
   return { item, lot, rules, stackable, inStock, vendorFunds: shop.funds,
     buy, sell: buy === null ? null : percent(buy, shop.buyback) };

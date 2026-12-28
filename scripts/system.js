@@ -1,3 +1,5 @@
+import { serializeEdit } from "./writes.js";
+
 // The GM's settings and the native document determine the write paths.
 // A client's quoted account is only compared with the current one.
 export const MODULE = "mk-vendor";
@@ -155,12 +157,46 @@ export function purse(actor, rules = {}) {
     before: balance, encode: amount => amount };
 }
 
-export async function setPurse(game, actor, amount) {
-  const rules = systemRules(game);
-  const account = purse(actor, rules);
-  if (!game.user.isGM || !canTrade(actor, game.user, rules, game.settings.get(MODULE, "shops"))
-    || !account.separate || !valid(amount)) throw new Error("Choose a character with a vendor purse and a whole balance.");
-  await actor.update({ [account.path]: amount });
+export async function setPurse(game, actor, amount, previous, origin) {
+  if (!game.user.isGM) throw new Error("Only a GM can change a vendor purse.");
+  if (!origin && previous === undefined) previous = purse(actor, systemRules(game)).balance;
+  return serializeEdit(game, origin, async editor => {
+    const rules = systemRules(game);
+    const account = purse(actor, rules);
+    if (!actor || game.actors.get(actor.id) !== actor || !canTrade(actor, editor, rules, game.settings.get(MODULE, "shops"))
+      || actor.canUserModify?.(editor, "update") === false || !account.separate || !valid(amount)) {
+      throw new Error("Choose a character with a vendor purse and a whole balance.");
+    }
+    if (account.balance !== previous) throw new Error("The character’s purse changed. Refresh before editing.");
+    await actor.update({ [account.path]: amount });
+    if (purse(actor, rules).balance !== amount) throw new Error("Purse update not confirmed. Refresh before editing.");
+  });
+}
+
+// Read only public presentation fields. Never enumerate arbitrary system
+// data, which can include GM notes or the identity of unidentified gear.
+export function itemInfo(item, rules = {}) {
+  const data = item.system ?? {};
+  if (data.identification?.identified === false || data.identified === false || data.identification?.status === "unidentified") {
+    return { description: "This item is unidentified.", facts: [] };
+  }
+  const description = data.description?.value ?? data.description;
+  const facts = [];
+  const add = (label, value) => {
+    if (Number.isFinite(value) || (typeof value === "string" && value.trim())) facts.push([label, value]);
+  };
+  if (rules.system === "shadowdark") {
+    add("Details", data.subtext);
+    add("Gear slots", data.slots?.slots_used);
+    add("Per slot", data.slots?.per_slot);
+  } else {
+    add("Damage", data.damage?.value ?? data.damage);
+    add("Armor", data.armor?.value ?? data.armor);
+    add("Range", data.range?.value ?? data.range);
+    add("Weight", data.weight?.value ?? data.weight);
+    add("Rarity", data.rarity);
+  }
+  return { description: typeof description === "string" ? description : "", facts };
 }
 
 export function itemPrice(item, rules = {}) {

@@ -5,6 +5,9 @@ trade. Each shop combines gear from one or more Item compendiums. The GM
 chooses the sources, exclusions, stock counts, prices and funds for each NPC. MK Vendor works
 independently of any campaign or game system.
 
+See the [changelog](https://github.com/fchrysoulas/MK-Vendor/blob/main/CHANGELOG.md)
+for changes in each release.
+
 ## Install
 
 In Foundry VTT 13 or 14, go to **Setup → Add-on Modules → Install Module**.
@@ -38,7 +41,8 @@ inside `Data/modules/mk-vendor/` with Foundry stopped. The file
    and type filters with **Exclude shown** or **Include shown** to change
    only the displayed rows. Click **All items** to review the combined list.
 4. Enter a count in **Stock** for any item with a limited supply. Leave
-   the field blank for unlimited stock.
+   the field blank for unlimited stock. **Lot of 3**, for example, means
+   the price covers three items but the stock count is still in single units.
 5. Leave **Vendor funds** blank for unlimited money or enter a starting balance.
    Set **Adjustment %** and **Buyback %**, check **Open to players**, and
    click **Save vendor**. Opening shares the actor’s name and portrait.
@@ -46,6 +50,11 @@ inside `Data/modules/mk-vendor/` with Foundry stopped. The file
    tokens use the same shop.
 6. Clear **Open to players** and save to close a shop. Its settings stay
    in the world, keyed by actor ID.
+
+Closing the window with unsaved edits prompts you to discard them. Choose
+**No** to keep editing. With multiple GMs online, the active GM processes
+all saves, purse edits and trades in order. Other GMs send edits through a
+private chat request and receive a confirmation or a reason for rejection.
 
 The same item can appear in several compendiums. Each copy has its own
 checkbox, stock count and base price. The vendor remembers these choices if you remove
@@ -84,6 +93,23 @@ vendor has at least three. Selling one lot back brings the count to four.
 Enter a new count to restock manually, or clear the field to restore unlimited
 stock. If another trade changes the shop during an edit, refresh before saving
 to see the current counts and balance.
+
+### Bulk edit
+
+In **Manage**, select a compendium or **All items**, then narrow the list
+by name and type. Click **Bulk edit** and check the number of items and
+compendiums. The edit applies to every matching row, including excluded
+items and rows below the fold. Other items and disabled packs stay unchanged.
+
+- **Stock** sets an absolute number of individual units. Enter `0` for sold
+  out or check **Unlimited stock** to clear the limit.
+- **Base price per lot** sets one positive whole price before the vendor’s
+  adjustment. Check **Use compendium prices** to remove overrides.
+- **Trade** includes or excludes the matching items for buying and selling.
+
+Unlike the individual row fields, blank bulk fields **keep current values**.
+Click **Apply to draft** to preview the result, then **Save vendor** to make
+it available to players. **Cancel** leaves the draft unchanged.
 
 ## Vendor funds
 
@@ -126,6 +152,8 @@ accounting, choose **vendor** as the character balance. The module also
 uses this separate purse when it finds no native balance field. As GM,
 open **Buy**, select a character, and click **Set purse** to enter a balance.
 This balance starts at zero and is shared across that character’s shops.
+If the balance changes while the dialog is open, refresh before setting it
+again. This prevents an older edit from overwriting a trade.
 The character’s native funds stay separate. A missing explicitly mapped
 balance blocks checkout until the GM corrects the path.
 
@@ -133,7 +161,9 @@ balance blocks checkout until the GM corrects the path.
 
 Leave **Base** empty to follow the compendium or enter a positive price
 in the base unit for that vendor. Items marked **Ask GM** need a price
-before trading. Check the quantity mapping if a priced item remains unavailable.
+before trading. A compendium price too large to calculate safely affects
+only that item; enter a smaller override to make it tradable. Check the
+quantity mapping if a priced item remains unavailable.
 
 The adjustment takes whole percentages from −99 to +10,000. Positive
 values raise prices and negative values give a discount. The vendor pays
@@ -148,9 +178,27 @@ purchase and takes three from one stack on resale.
 
 ## Trade
 
+On **Buy**, combine search, type and compendium with these filters:
+
+- **In stock** shows gear with unlimited stock or at least one complete lot.
+  An item can still need a price from the GM.
+- **Affordable** compares one lot at the adjusted price to the selected
+  character’s purse. It hides **Ask GM** items but does not check stock.
+
+Use both to find gear in stock within budget. The filters follow the
+selected character and survive stock updates and refreshes.
+
+Select **Inspect item** for a read-only view of the gear, including its
+artwork, source, price, lot size and available stats. **Buy** shows the
+compendium item, even if sold out. **Sell** shows the character’s own copy
+and buyback price. Descriptions appear as plain text without interactive
+links or rolls. Inspection neither reserves stock nor starts a trade.
+
 Choose an owned character and select gear on **Buy** or **Sell**. Check
 the quantity, total and remaining balance. The gold button confirms the
-trade. The refresh button reloads stock and character data. A macro can
+trade. Automatic stock updates reuse the open window’s loaded compendiums
+when possible. The refresh button reloads compendiums and character data.
+Checkout always verifies the current offer on the GM client. A macro can
 call `game.modules.get("mk-vendor").api.open()` or pass a world actor ID
 to `open`.
 
@@ -182,6 +230,13 @@ Buy both, check **Sold out**, sell one back, then compare the inventory,
 stock count and both balances with the receipts. Set vendor funds to zero,
 verify a sale is blocked, then clear the field and try again. Check that only
 the GM sees the vendor’s balance. Close the shop and verify the player menu updates.
+In Manage, check the lot label and try cancelling a close with unsaved edits.
+Bulk edit a filtered subset and confirm that hidden rows and the player’s
+view stay unchanged until save. Inspect an item with a secret section as
+the player, then check both Buy filters across a purchase and a refresh.
+With a second GM connected, save a different shop during a purchase and
+confirm the first shop keeps its new stock and funds. Try submitting a
+separate purse edit opened before the purchase; it should be rejected.
 
 ### Publishing a new version
 

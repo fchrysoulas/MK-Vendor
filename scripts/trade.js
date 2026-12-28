@@ -1,39 +1,71 @@
-import { activeSources, gear, itemPack, itemSource, normalizeShop, quote, resale, setQuantity, sourcePack, stock, validateShop } from "./model.js";
+import { activeSources, gear, itemPack, itemSource, normalizeShop, offer, quote, resale, setQuantity, sourcePack, stock, validateShop } from "./model.js";
 import { MODULE, canTrade, isNPC, money, preparePurchase, purse, stack, systemRules } from "./system.js";
+import { serialize, serializeEdit } from "./writes.js";
 
 export function shops(game) {
   return game.settings.get(MODULE, "shops");
 }
 
-// A settings save and a trade both write the shop registry. Serialize them on
-// the GM client so queued requests use the latest stock and vendor funds.
-const writes = new WeakMap();
-function serialize(game, task) {
-  const result = (writes.get(game) ?? Promise.resolve()).then(task);
-  writes.set(game, result.catch(() => {}));
-  return result;
+export function saveShop(game, vendorId, draft, previous, origin) {
+  return serializeEdit(game, origin, editor => save(game, editor, vendorId, draft, previous));
 }
 
-export function saveShop(game, vendorId, draft, previous) {
-  return serialize(game, () => save(game, vendorId, draft, previous));
-}
-
-async function save(game, vendorId, draft, previous) {
+async function save(game, editor, vendorId, draft, previous) {
   const current = shops(game);
-  if (!game.user.isGM || !isNPC(game.actors.get(vendorId), systemRules(game))) throw new Error("Choose a world NPC as GM.");
+  if (editor.hasPermission?.("SETTINGS_MODIFY") === false) throw new Error("You cannot modify world settings.");
+  if (!isNPC(game.actors.get(vendorId), systemRules(game))) throw new Error("Choose a world NPC as GM.");
   if (JSON.stringify(current[vendorId]) !== previous) throw new Error("Vendor settings, stock or funds changed. Refresh before editing.");
   validateShop(draft);
   if (draft.open) {
     for (const { pack } of activeSources(draft)) {
-      if (!gearPack(game, pack, game.user)) throw new Error("Remove unavailable compendiums before opening the shop.");
+      if (!gearPack(game, pack, editor) || !gearPack(game, pack, game.user)) {
+        throw new Error("Remove unavailable compendiums before opening the shop.");
+      }
     }
   }
-  await game.settings.set(MODULE, "shops", { ...current, [vendorId]: normalizeShop(draft) });
+  const next = normalizeShop(draft);
+  await game.settings.set(MODULE, "shops", { ...current, [vendorId]: next });
+  if (JSON.stringify(shops(game)[vendorId]) !== JSON.stringify(next)) {
+    throw new Error("Vendor save not confirmed. Refresh before editing.");
+  }
 }
 
 function gearPack(game, id, user) {
   const pack = game.packs.get(id);
   return pack?.documentName === "Item" && pack.testUserPermission(user, "OBSERVER") ? pack : null;
+}
+
+// Never resolve an arbitrary UUID from the UI or open an editable document.
+// Load the selected pack entry, then recheck access before showing details.
+export async function inspectOffer(game, vendorId, actorId, row) {
+  const id = itemPack(row.item);
+  const pack = gearPack(game, id, game.user);
+  const item = await pack?.getDocument(row.item.id);
+  const registry = shops(game);
+  const shop = registry[vendorId];
+  const source = shop && activeSources(shop).find(entry => entry.pack === id);
+  const rules = systemRules(game);
+  if (!item || item.uuid !== row.item.uuid || gearPack(game, id, game.user) !== pack
+    || !isNPC(game.actors.get(vendorId), rules) || !source || source.excluded.includes(item.id)
+    || (!game.user.isGM && !shop.open)) throw new Error("This item is no longer available. Refresh the shop.");
+  const current = offer(item, shop, rules, source);
+  if (!row.owned) return current;
+  const actor = game.actors.get(actorId);
+  const owned = actor?.items.get(row.owned.id);
+  if (!canTrade(actor, game.user, rules, registry) || owned !== row.owned) {
+    throw new Error("Your inventory changed. Refresh the shop.");
+  }
+  const [sale] = resale([owned], [{ ...current, uniqueName: row.uniqueName }]);
+  if (!sale) throw new Error("Your inventory changed. Refresh the shop.");
+  return sale;
+}
+
+// Only automatic display refreshes may reuse the open window's documents.
+// Never reuse a partial catalogue or assume that Observer access persists.
+export function canReuseCatalogue(game, shop, loaded) {
+  const sources = activeSources(shop);
+  return loaded.size === sources.length && sources.every(({ pack }) =>
+    loaded.has(pack) && gearPack(game, pack, game.user) === loaded.get(pack));
 }
 
 // Each pack is optional at read time. A player can keep trading from the

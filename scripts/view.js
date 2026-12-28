@@ -1,5 +1,5 @@
-import { itemPrice, money, purse } from "./system.js";
-import { MAX_LOTS, activeSources, itemPack, offer, quote } from "./model.js";
+import { itemInfo, itemPrice, money, purse } from "./system.js";
+import { MAX_LOTS, activeSources, itemPack, lotSize, offer, quote } from "./model.js";
 import { escapeHTML as html } from "./requests.js";
 
 const format = (amount, unit) => html(money(amount, unit));
@@ -9,7 +9,10 @@ const option = (value, label, selected) =>
 const button = (action, text, extra = "") => `<button type="button" data-do="${action}" ${extra}>${text}</button>`;
 const image = doc => `<img alt="" src="${html(doc.img || "icons/svg/item-bag.svg")}">`;
 const name = row => row.owned?.name ?? row.item.name;
-const lotLabel = row => row.lot > 1 ? `Lot of ${row.lot}` : "Each";
+const lotLabel = row => {
+  const lot = lotSize(row.item);
+  return lot === null ? "Invalid lot" : lot > 1 ? `Lot of ${lot}` : "Each";
+};
 export const rowId = row => row.owned?.id ?? row.item.uuid;
 
 export function sourceLabels(loaded) {
@@ -48,7 +51,8 @@ export function sourcePanel(draft, items, labels, selected) {
   }).join("");
 }
 
-export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, labels = new Map(), loadError, account = purse(actor) }) {
+export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft, packs, items, labels = new Map(), loadError,
+  account = purse(actor), buyFilters = {} }) {
   const manage = gm && mode === "manage";
   const add = gm ? button("new", `${icon("plus")} New NPC`) : "";
   if (!vendor) return `<div class="mv-empty">${icon("store")}<h2>Vendor stalls</h2>
@@ -90,8 +94,13 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
       ${!manage && labels.size > 1 ? `<select name="source" aria-label="Compendium">
         <option value="">All compendiums</option>${[...labels].map(([id, title]) => option(id, title)).join("")}</select>` : ""}
       <select name="category" aria-label="Gear type"><option value="">All types</option>${types.map(t => option(t, t)).join("")}</select>
-      ${manage ? button("include", "Include shown") + button("exclude", "Exclude shown") : ""}
-      <small data-count></small>
+      ${mode === "buy" ? `<label class="mv-check" title="At least one complete lot on the shelf">
+        <input type="checkbox" name="inStock" ${buyFilters.inStock ? "checked" : ""}> In stock</label>
+        <label class="mv-check" title="One lot costs no more than the character’s balance">
+        <input type="checkbox" name="affordable" ${balance === null ? "disabled" : buyFilters.affordable ? "checked" : ""}> Affordable</label>` : ""}
+      ${manage ? button("include", "Include shown") + button("exclude", "Exclude shown")
+        + button("bulk", `${icon("pen-to-square")} Bulk edit`, 'title="Edit stock, base price and trade availability for shown items"') : ""}
+      <small data-count aria-live="polite"></small>
     </div>
     <div class="mv-body ${manage ? "mv-manage" : ""}">
       ${manage ? '<aside class="mv-sources" aria-label="Selected compendiums"></aside>' : ""}
@@ -102,10 +111,26 @@ export function frame({ vendors, vendor, players, actor, saved, mode, gm, draft,
       Stock counts individual items. Enter 0 for sold out.</small>${button("save", "Save vendor", 'class="mv-primary"')}</footer>` : ""}`;
 }
 
-export function visible(rows, search, type, pack) {
+export function visible(rows, search, type, pack, { inStock, affordable, balance } = {}) {
   const query = search.trim().toLowerCase();
   return rows.filter(row => (!pack || itemPack(row.item) === pack)
-    && (!type || type === row.item.type) && name(row).toLowerCase().includes(query));
+    && (!type || type === row.item.type) && name(row).toLowerCase().includes(query)
+    && (!inStock || (row.lot > 0 && (row.inStock === undefined || row.inStock >= row.lot)))
+    && (!affordable || (Number.isSafeInteger(balance) && row.buy > 0 && row.buy <= balance)));
+}
+
+export function bulkEditor(count, packCount, unit) {
+  return `<div class="mv-bulk">
+    <p>Editing <strong>${count} shown ${count === 1 ? "item" : "items"}</strong> in
+      ${packCount} ${packCount === 1 ? "compendium" : "compendiums"}. Blank fields keep their current values.</p>
+    <label>Stock (units)<input type="number" step="1" min="0" name="stock" placeholder="Keep current"></label>
+    <label><input type="checkbox" name="unlimited"> Unlimited stock</label>
+    <label>Base price per lot (${html(unit)})<input type="number" step="1" min="1" name="price" placeholder="Keep current"></label>
+    <label><input type="checkbox" name="resetPrice"> Use compendium prices</label>
+    <label>Trade<select name="trade"><option value="">Keep current</option>
+      <option value="include">Include</option><option value="exclude">Exclude</option></select></label>
+    <p>Review your changes in Manage, then click <strong>Save vendor</strong> to publish them.</p>
+  </div>`;
 }
 
 export function pricePreview(item, draft, rules, unit) {
@@ -149,11 +174,13 @@ export function list(rows, mode, draft, selected, rules = {}, unit = "cp", label
 export function detail(row, mode, unit) {
   if (!row) return '<div class="mv-empty">Select gear to review a trade.</div>';
   const item = row.owned ?? row.item;
+  const header = `<div class="mv-art">${image(item)}</div>
+    <h2>${html(name(row))}</h2><small>${html(item.type)} · ${lotLabel(row)} · ${format(row[mode], unit)}</small>
+    ${button("inspect", `${icon("magnifying-glass")} Inspect item`)}`;
+  if (row.lot === null) return `${header}<p class="mv-warning">Ask the GM to check the lot size.</p>`;
   const limited = mode === "buy" && row.inStock !== undefined;
   const available = limited ? Math.floor(row.inStock / row.lot) : row.available;
   const max = row.stackable ? Math.min(available ?? MAX_LOTS, MAX_LOTS) : 1;
-  const header = `<div class="mv-art">${image(item)}</div>
-    <h2>${html(name(row))}</h2><small>${html(item.type)} · ${lotLabel(row)} · ${format(row[mode], unit)}</small>`;
   if (limited && !available) {
     const reason = row.inStock ? `${row.inStock} left. A full lot requires ${row.lot}.` : "Sold out";
     return `${header}<p class="mv-warning">${reason}</p>`;
@@ -164,6 +191,34 @@ export function detail(row, mode, unit) {
       <input type="number" name="lots" aria-label="Number of lots" min="1" max="${max}" value="1" step="1">
       ${button("plus", "+", 'aria-label="Increase quantity"')}</div>
     <div class="mv-totals" aria-live="polite"></div>`;
+}
+
+// Parse into an inert template, not the live sheet. Only escaped text goes
+// into the dialog: never run embedded rolls, links, scripts or form controls.
+function publicText(value) {
+  if (!/[<&]/u.test(value)) return value.trim();
+  const template = document.createElement("template");
+  template.innerHTML = value;
+  const fragment = template.content;
+  for (const element of fragment.querySelectorAll("script, style, .secret, secret-block, [hidden], [data-visibility=gm], [data-visibility=owner]")) {
+    element.remove();
+  }
+  for (const element of fragment.querySelectorAll("br, p, li, div, tr, h1, h2, h3, h4")) element.after("\n");
+  return fragment.textContent.trim().replace(/\n{3,}/gu, "\n\n");
+}
+
+export function inspection(row, unit, source) {
+  const item = row.owned ?? row.item;
+  const { description, facts } = itemInfo(item, row.rules);
+  const quantity = row.owned ? ["Owned", row.count] : ["In stock", row.inStock ?? "Unlimited"];
+  const price = row.owned ? ["Sell", money(row.sell, unit)] : ["Buy", money(row.buy, unit)];
+  const fields = [price, quantity, ...facts];
+  return `<article class="mv-inspection">
+    <header>${image(item)}<div><h2>${html(item.name)}</h2>
+      <p>${html(item.type)} · ${lotLabel(row)}</p><small>${html(source)}</small></div></header>
+    <dl>${fields.map(([key, value]) => `<dt>${html(key)}</dt><dd>${html(value)}</dd>`).join("")}</dl>
+    <div class="mv-description">${html(publicText(description) || "No description available.")}</div>
+  </article>`;
 }
 
 export function totals(row, mode, actor, lots, open, online) {

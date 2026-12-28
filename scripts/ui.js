@@ -1,14 +1,24 @@
-import { canTrade, isNPC, parseVendorFunds, purse, setPurse, systemRules, vendorTypes } from "./system.js";
-import { activeSources, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setQuantity, setSource, stock, validateShop } from "./model.js";
-import { catalogue, saveShop, shops, tradeRequest } from "./trade.js";
+import { canTrade, isNPC, parseVendorFunds, purse, systemRules, vendorTypes } from "./system.js";
+import { activeSources, bulkEdit, defaultShop, gear, itemPack, normalizeShop, resale, setIncluded, setQuantity, setSource, stock, validateShop } from "./model.js";
+import { canReuseCatalogue, catalogue, inspectOffer, shops, tradeRequest } from "./trade.js";
 import { escapeHTML as html } from "./requests.js";
-import { addOptions, detail, frame, list, pricePreview, rowId, sourceLabels, sourcePanel, totals, visible } from "./view.js";
+import { addOptions, bulkEditor, detail, frame, inspection, list, pricePreview, rowId, sourceLabels, sourcePanel, totals, visible } from "./view.js";
 
 const alphabetical = (a, b) => a.name.localeCompare(b.name);
 const notify = error => {
   console.error("MK Vendor", error);
   ui.notifications.error(error.message);
 };
+
+function bulkValues(fields) {
+  const changes = {};
+  for (const [key, reset] of [["stock", "unlimited"], ["price", "resetPrice"]]) {
+    if (fields[reset].checked) changes[key] = null;
+    else if (fields[key].value !== "" || fields[key].validity.badInput) changes[key] = fields[key].valueAsNumber;
+  }
+  if (fields.trade.value) changes.included = fields.trade.value === "include";
+  return changes;
+}
 
 export function createVendorUI(game, requests) {
   const { ApplicationV2, DialogV2 } = foundry.applications.api;
@@ -23,12 +33,14 @@ export function createVendorUI(game, requests) {
     vendorId = null;
     actorId = null;
     selected = null;
+    buyFilters = {};
     dirty = false;
     busy = false;
 
     async open(vendorId, mode) {
       if (this.busy || !await this.discard()) return;
       this.vendorId = vendorId;
+      this.buyFilters = {};
       this.mode = mode ?? "buy";
       this.selected = null;
       await this.render({ force: true });
@@ -41,7 +53,13 @@ export function createVendorUI(game, requests) {
       return DialogV2.confirm({ window: { title: "MK Vendor" }, content: "<p>Discard unsaved vendor changes?</p>", rejectClose: false });
     }
 
-    async _renderHTML() {
+    async close(options) {
+      if (this.dirty && (this.busy || !await this.discard())) return this;
+      this.dirty = false;
+      return super.close(options);
+    }
+
+    async _renderHTML(_context, { reuseCatalogue = false } = {}) {
       const gm = game.user.isGM;
       const saved = shops(game);
       this.rules = systemRules(game);
@@ -62,16 +80,19 @@ export function createVendorUI(game, requests) {
       this.account = purse(this.actor, this.rules);
       this.optionsForStock = gm ? game.packs.contents.filter(p => p.documentName === "Item" && p.visible)
         .sort((a, b) => (a.title ?? a.collection).localeCompare(b.title ?? b.collection)) : [];
-      const data = vendor ? await catalogue(game, this.draft, game.user, this.rules)
-        : { items: [], packs: new Map(), complete: true };
-      this.items = data.items;
-      this.loaded = data.packs;
-      this.labels = sourceLabels(data.packs);
-      this.complete = data.complete;
-      const loadError = this.mode !== "manage" && !data.complete
+      if (!vendor || !reuseCatalogue || !this.complete || !canReuseCatalogue(game, this.draft, this.loaded)) {
+        const data = vendor ? await catalogue(game, this.draft, game.user, this.rules)
+          : { items: [], packs: new Map(), complete: true };
+        this.items = data.items;
+        this.loaded = data.packs;
+        this.complete = data.complete;
+      }
+      this.labels = sourceLabels(this.loaded);
+      const loadError = this.mode !== "manage" && !this.complete
         ? "Some compendiums are unavailable. Ask the GM to check Observer access." : "";
       return frame({ gm, vendor, vendors, saved, actor: this.actor, players, mode: this.mode,
-        packs: this.optionsForStock, items: this.items, labels: this.labels, draft: this.draft, loadError, account: this.account });
+        packs: this.optionsForStock, items: this.items, labels: this.labels, draft: this.draft, loadError,
+        account: this.account, buyFilters: this.buyFilters });
     }
 
     _replaceHTML(result, content) {
@@ -95,7 +116,7 @@ export function createVendorUI(game, requests) {
 
     // Stock updates arrive on every open shop. Keep the current filters and
     // selection, and re-check the requested quantity against the new balance.
-    async reloadStock(keepQuantity = true) {
+    async reloadStock({ keepQuantity = true, reuseCatalogue = true } = {}) {
       if (!this.vendorId || !this.root) return this.render({ force: true });
       const { vendorId, mode, selected, filter } = this;
       const search = this.find('[name="search"]').value;
@@ -104,7 +125,7 @@ export function createVendorUI(game, requests) {
       const quantity = this.find('[name="lots"]')?.value;
       const offset = this.find(".mv-list").scrollTop;
       const sidebar = this.find(".mv-sources")?.scrollTop;
-      await this.render({ force: true });
+      await this.render({ force: true, reuseCatalogue });
       if (this.vendorId !== vendorId || this.mode !== mode || !this.rendered) return;
       this.find('[name="search"]').value = search;
       this.find('[name="category"]').value = category;
@@ -167,10 +188,17 @@ export function createVendorUI(game, requests) {
       if (managing) this.drawSources();
       const offers = managing ? this.items.map(item => ({ item })) : stock(this.items, this.draft, this.rules, this.complete);
       const rows = this.mode === "sell" ? resale(this.actor?.items.contents ?? [], offers) : offers;
+      const filters = this.mode === "buy" ? {
+        inStock: this.buyFilters.inStock, affordable: this.buyFilters.affordable && this.account.balance !== null,
+        balance: this.account.balance,
+      } : {};
       this.shown = visible(rows, this.find('[name="search"]').value, this.find('[name="category"]').value,
-        managing ? this.filter : this.find('[name="source"]')?.value);
+        managing ? this.filter : this.find('[name="source"]')?.value, filters);
       if (!this.shown.some(row => rowId(row) === this.selected)) this.selected = this.shown[0] && rowId(this.shown[0]);
       this.find("[data-count]").textContent = `${this.shown.length} of ${rows.length}`;
+      if (managing) {
+        for (const button of this.root.querySelectorAll(".mv-tools button")) button.disabled = !this.shown.length;
+      }
       this.find(".mv-list").innerHTML = list(this.shown, this.mode, this.draft, this.selected, this.rules, this.account.unit, this.labels);
       if (!managing) this.drawDetail();
     }
@@ -189,6 +217,10 @@ export function createVendorUI(game, requests) {
     input(field) {
       if (field.name === "search") return this.drawList();
       if (field.name === "lots") return this.drawTotals();
+      if (this.mode === "buy" && ["inStock", "affordable"].includes(field.name)) {
+        this.buyFilters[field.name] = field.checked;
+        return this.drawList();
+      }
       if (this.mode !== "manage" || field.tagName !== "INPUT") return;
       this.dirty = true;
       const line = field.closest("[data-id]");
@@ -203,7 +235,7 @@ export function createVendorUI(game, requests) {
         setQuantity(source, item.id, blank ? undefined : field.valueAsNumber);
       } else if (field.name === "price") {
         const source = activeSources(this.draft).find(s => s.pack === itemPack(item));
-        if (field.value === "") delete source.prices[item.id];
+        if (field.value === "" && !field.validity.badInput) delete source.prices[item.id];
         else source.prices[item.id] = field.valueAsNumber;
         line.querySelector(".mv-price").innerHTML = pricePreview(item, this.draft, this.rules, this.account.unit);
       } else if (["margin", "buyback"].includes(field.name)) {
@@ -214,10 +246,14 @@ export function createVendorUI(game, requests) {
 
     async select(field) {
       if (field.name === "category" || field.name === "source") return this.drawList();
-      if (field.name === "actor") this.actorId = field.value;
+      if (field.name === "actor") {
+        this.actorId = field.value;
+        return this.reloadStock({ keepQuantity: false });
+      }
       if (field.name === "vendor") {
         if (!await this.discard()) { field.value = this.vendorId; return; }
         this.vendorId = field.value;
+        this.buyFilters = {};
         this.selected = null;
       }
       if (field.name === "pack") return this.changeSource(field.value, true);
@@ -236,7 +272,41 @@ export function createVendorUI(game, requests) {
       }
     }
 
+    async editShown() {
+      if (!game.user.isGM || this.mode !== "manage" || !this.shown.length) return;
+      const items = this.shown.map(row => row.item);
+      const changes = await DialogV2.prompt({
+        window: { title: "Bulk edit shown items" }, modal: true, rejectClose: false,
+        content: bulkEditor(items.length, new Set(items.map(itemPack)).size, this.account.unit),
+        render: (_event, dialog) => {
+          const fields = dialog.element.querySelector("form").elements;
+          fields.unlimited.addEventListener("change", () => { fields.stock.disabled = fields.unlimited.checked; });
+          fields.resetPrice.addEventListener("change", () => { fields.price.disabled = fields.resetPrice.checked; });
+        },
+        ok: { label: "Apply to draft", callback: (_event, button) => bulkValues(button.form.elements) },
+        buttons: [{ action: "cancel", label: "Cancel", type: "button", callback: () => false }],
+      });
+      if (!changes || !Object.keys(changes).length) return;
+      this.draft = bulkEdit(this.draft, items, changes);
+      this.dirty = true;
+      this.drawList();
+    }
+
+    async inspect() {
+      if (this.mode === "manage" || !this.row) return;
+      const row = await inspectOffer(game, this.vendorId, this.actorId, this.row);
+      const dialog = new DialogV2({
+        window: { title: "Inspect item" }, position: { width: 440 },
+        content: inspection(row, this.account.unit, this.labels.get(itemPack(row.item))),
+        buttons: [{ action: "close", label: "Close", default: true }],
+      });
+      await dialog.render({ force: true });
+    }
+
     async action(action, id) {
+      if (action === "bulk") return this.editShown();
+      if (action === "inspect") return this.inspect();
+      if (action === "refresh" && this.mode !== "manage") return this.reloadStock({ reuseCatalogue: false });
       if (action === "filter") return this.filterItems(id);
       if (action === "remove") return this.changeSource(id, false);
       if (action === "select") {
@@ -253,6 +323,7 @@ export function createVendorUI(game, requests) {
         return this.drawTotals();
       }
       if (action === "purse" && game.user.isGM && this.actor && this.account.separate) {
+        const previous = this.account.balance;
         const amount = await DialogV2.prompt({
           window: { title: "Set vendor purse" }, rejectClose: false,
           content: `<label>${html(this.actor.name)} · ${html(this.account.unit)}
@@ -261,7 +332,7 @@ export function createVendorUI(game, requests) {
           ok: { label: "Set balance", callback: (_event, button) => button.form.elements.amount.valueAsNumber },
         });
         if (typeof amount === "number") {
-          await setPurse(game, this.actor, amount);
+          await requests.submit({ action: "purse", actorId: this.actor.id, amount, previous });
           await this.render({ force: true });
         }
         return;
@@ -272,7 +343,7 @@ export function createVendorUI(game, requests) {
         button.disabled = true;
         button.textContent = "Trading…";
         try { ui.notifications.info(await requests.submit(request)); }
-        finally { if (this.rendered) await this.reloadStock(false); }
+        finally { if (this.rendered) await this.reloadStock({ keepQuantity: false }); }
         return;
       }
       if (action === "save") {
@@ -280,7 +351,7 @@ export function createVendorUI(game, requests) {
         if (funds === undefined) delete this.draft.funds;
         else this.draft.funds = funds;
         validateShop(this.draft);
-        await saveShop(game, this.vendorId, this.draft, this.previous);
+        await requests.submit({ action: "save", vendorId: this.vendorId, draft: this.draft, previous: this.previous });
         ui.notifications.info("Vendor saved.");
         if (this.draft.open) this.mode = "buy";
       } else if (action === "include" || action === "exclude") {
@@ -316,10 +387,20 @@ export function createVendorUI(game, requests) {
   }
 
   const app = new VendorWindow();
+  function refresh() {
+    if (app.rendered && !app.busy && !app.dirty) void app.reloadStock().catch(notify);
+  }
   return {
     open: (id, mode) => app.open(id, mode).catch(notify),
-    refresh: () => {
-      if (app.rendered && !app.busy && !app.dirty) void app.reloadStock().catch(notify);
+    refresh,
+    actorChanged: actor => {
+      if (!app.rendered || app.mode === "manage" || app.actor !== actor) return;
+      if (app.account.balance !== purse(actor, app.rules).balance) refresh();
+    },
+    packChanged: pack => {
+      if (!app.loaded?.has(pack.collection)) return;
+      app.complete = false;
+      refresh();
     },
   };
 }
